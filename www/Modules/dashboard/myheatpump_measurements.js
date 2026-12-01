@@ -1,14 +1,14 @@
 // Measurements card: design parameters worked out from the monitoring data,
-// set against the system form, then the flow temperature map, primary
-// loop and heating system volumes, and data checks.
-// Concept. Measurements built so far come from system_measurements (nightly,
-// scripts/measurements/system_measurements.php). The rest show example
-// values marked Concept until they are built: see MEASUREMENTS_PREVIEW and
-// analysis/performance_prediction/docs/system_page_insights.md.
+// set against the system form, then the primary loop and heating system
+// volumes, and data checks. The measurements come from system_measurements
+// (nightly, scripts/measurements/system_measurements.php), the last 365 days'
+// stats and the steady running episodes, loaded when the card opens. The heat
+// pump's own water content is still an example value, marked Concept (see
+// MEASUREMENTS_PREVIEW and analysis/performance_prediction/docs/system_page_insights.md).
 
 // Example values for measurements not built yet, by the name they are
 // expected to have in system_measurements. A real measurement of the same
-// name replaces the example and its Preview mark.
+// name replaces the example and its Concept mark.
 var MEASUREMENTS_PREVIEW = {
     // Water inside the heat pump and meter, from the heat pump model table
     unit_water_content: { value: 2.0, unit: "L", details: { source: "datasheet" } }
@@ -16,30 +16,35 @@ var MEASUREMENTS_PREVIEW = {
 
 // Fleet figures for comparison. % Carnot: heat-weighted, last 365 days of every
 // system with a value between 20 and 80% (system/stats/last365, December 2026),
-// 10th, 50th and 90th percentile. Replay: 132 validated Arotherm+ systems
+// 10th, 50th and 90th percentile. Level: 132 validated Arotherm+ systems
 // (twins/replay_fleet.csv). To come from a nightly fleet summary
 var MEASUREMENTS_FLEET = {
     prc_carnot: { p: [43.5, 48.6, 53.8], n: 844 },
     level: { p: [0.89, 0.964, 1.024], n: 132 },
-    min_share: { p: [0.06, 0.39, 0.71] },
-    min_ratio: { p: [0.73, 0.84, 0.90] },
-    // Heat meter checks (scripts/feed_scan/pumponly_fleet.sh): 10th to 90th
-    // percentile, and the scale drawn
+    // Data checks: the range shaded as most systems, and the scale drawn.
+    // Heat meter checks from scripts/feed_scan/pumponly_fleet.sh, 10th to 90th percentile
     meter_k: { fleet: [99.6, 101.2], scale: [92, 104] },     // % of 4150 / 60 (68.9 to 70.0 W per l/min per K)
-    pump_only_power: { fleet: [17, 37], scale: [0, 60] }
+    pump_only_power: { fleet: [17, 37], scale: [0, 60] },
+    standby_power: { fleet: [8, 21], scale: [0, 40] }
 };
 
-// Page state for the card: pipe size for the length, and whether the flow
-// temperature map is shown in its tile (Explore)
-var hp_ms_state = { pipe: 28, map_open: false };
+// Page state for the card: pipe size for the length, whether the flow
+// temperature map is shown in its tile (Explore), and the volume shown
+var hp_ms_state = { pipe: 28, map_open: false, volume: "system" };
 
 function measurements_card_render() {
     var m = window.system_meta;
     var el = document.getElementById("measurements-block");
     if (!m || !el) return;
     var H = hp_sys, esc = H.esc, has = H.has, num = H.num, fmt = H.fmt, period = H.period, date = H.date,
-        chip_date = H.chip_date, pct = H.pct, mv = H.mv, fact = H.fact, fact_html = H.fact_html;
+        chip_date = H.chip_date, pct = H.pct, mv = H.mv, fact_html = H.fact_html;
     var ms = window.system_measurements || {};
+
+    var ROOM = 20;          // assumed room temperature where there is no feed
+    var DESIGN_DT = 5;      // assumed design flow - return ΔT (the form has no field)
+    var CP_FLOW = 4.15;     // kJ/kg/K, for flow rates, as the measurement script
+    // Hydraulic separation on the form: the measured flow rate is the heat pump side
+    var separated = has(m.hydraulic_separation) && !/^(none|no)/i.test(m.hydraulic_separation);
 
     // Measured value, or the example value marked as a preview
     function pv(name) {
@@ -49,8 +54,6 @@ function measurements_card_render() {
         if (!p) return null;
         var c = JSON.parse(JSON.stringify(p));
         c.preview = true;
-        if (c.lower === undefined) c.lower = null;
-        if (c.upper === undefined) c.upper = null;
         c.details = c.details || {};
         return c;
     }
@@ -58,7 +61,6 @@ function measurements_card_render() {
         return on ? '<span class="hp-ms-preview" title="Example values: this measurement is not built yet">Concept</span>' : '';
     }
     function unit(u) { return '<span class="hp-sys-unit">' + u + '</span>'; }
-    function signed(v, dp) { return (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(dp); }
     // An (i) button whose text shows on hover, or on tap on a touch screen
     // (hp_ms_info, below the card). The text is HTML, built with about()
     function info(html) {
@@ -71,48 +73,68 @@ function measurements_card_render() {
             return s && s[1] ? '<h6>' + s[0] + '</h6><p>' + s[1] + '</p>' : '';
         }).join('');
     }
-    // A tile: label (with an info text), headline value and the body below
-    function tile(label, value_html, value_class, body, is_preview, extra_class, info_text) {
-        return '<div class="hp-sys-feature' + (extra_class ? ' ' + extra_class : '') + (is_preview ? ' is-preview' : '') + '">' +
-            '<div class="hp-sys-feature-head"><span class="app-live-label">' + esc(label) + info(info_text) + preview_tag(is_preview) + '</span>' +
+    // A tile: label (with an info text), headline value and the body below.
+    // wide: spans the card
+    function tile(label, value_html, value_class, body, info_html, wide) {
+        return '<div class="hp-sys-feature' + (wide ? ' is-wide' : '') + '">' +
+            '<div class="hp-sys-feature-head"><span class="app-live-label">' + esc(label) + info(info_html) + '</span>' +
             '<span class="hp-sys-feature-value ' + (value_class || '') + '">' + value_html + '</span></div>' + body + '</div>';
     }
-    function section(title, sub, body, is_preview) {
+    function note_html(note) { return '<div class="hp-sys-feature-note">' + note + '</div>'; }
+    function section(title, sub, body) {
         if (!body) return "";
-        return '<div class="hp-ms-section' + (is_preview ? ' is-preview' : '') + '"><div class="hp-ms-section-head"><span>' + esc(title) + '</span>' + preview_tag(is_preview) +
+        return '<div class="hp-ms-section"><div class="hp-ms-section-head"><span>' + esc(title) + '</span>' +
             (sub ? '<span class="hp-ms-section-sub">' + sub + '</span>' : '') + '</div>' + body + '</div>';
     }
+    // Scale bar: marks placed by value between lo and hi, in the order added.
+    // cls: the bar's classes. html(lo_text, hi_text) closes it, with end labels
+    // when given
+    function scale(lo, hi, cls) {
+        var h = '', s;
+        function div(c, style, title, inner) {
+            h += '<div class="' + c + '" style="' + style + '"' + (title ? ' title="' + esc(title) + '"' : '') + '>' + (inner || '') + '</div>';
+            return s;
+        }
+        function at(v) { return 'left:' + pct(v, lo, hi) + '%'; }
+        s = {
+            raw: function (html) { h += html; return s; },
+            // Shaded from a to b; a plain band unless c is given
+            band: function (a, b, c, title) { return div(c || 'hp-sys-scale-band', at(a) + ';width:' + (pct(b, lo, hi) - pct(a, lo, hi)) + '%', title); },
+            mark: function (v, c, title) { return div(c, at(v), title); },
+            tag: function (v, text, below, title) { return div('hp-sys-scale-tag is-' + (below ? 'below' : 'above'), at(v), title, text); },
+            // Measured: a dot, labelled below
+            measured: function (v, text, dot_class) { return s.mark(v, 'hp-sys-scale-dot' + (dot_class ? ' ' + dot_class : '')).tag(v, text, true); },
+            // From the form: a dashed tick, labelled above
+            design: function (v, text) { return s.mark(v, 'hp-sys-scale-tick').tag(v, text); },
+            html: function (lo_text, hi_text) {
+                return '<div class="' + cls + '">' + h + (lo_text !== undefined ?
+                    '<div class="hp-sys-scale-end is-lo">' + lo_text + '</div><div class="hp-sys-scale-end is-hi">' + hi_text + '</div>' : '') + '</div>';
+            }
+        };
+        return s;
+    }
     // Small range bar: the fleet's 10th to 90th percentile shaded, this system as a dot
-    function range_bar(v, fleet, scale, unit_text) {
-        var lo = scale[0], hi = scale[1];
+    function range_bar(v, fleet, range, unit_text) {
+        var lo = range[0], hi = range[1];
         return '<div class="hp-ms-range" title="This system ' + esc(fmt(v, 2) + unit_text) + '; most systems ' + esc(fmt(fleet[0], 2) + ' to ' + fmt(fleet[1], 2) + unit_text) + '">' +
             '<div class="hp-ms-range-fleet" style="left:' + pct(fleet[0], lo, hi) + '%;width:' + (pct(fleet[1], lo, hi) - pct(fleet[0], lo, hi)) + '%"></div>' +
             (fleet[2] !== undefined ? '<div class="hp-ms-range-mid" style="left:' + pct(fleet[2], lo, hi) + '%"></div>' : '') +
             '<div class="hp-ms-range-dot" style="left:' + pct(v, lo, hi) + '%"></div></div>';
     }
-
-    var ROOM = 20;          // assumed room temperature where there is no feed
-    var EMITTER_DT = 5;     // assumed flow - return at design
-    var CP_FLOW = 4.15;     // kJ/kg/K, for flow rates, as the measurement script
-    var DESIGN_DT = 5;      // assumed design flow - return ΔT (the form has no field)
-
-    // Space heating flow rate and ΔT. The coldest days' measurement
-    // (dT_coldest_days, flowrate_coldest_days, from the daily stats), else the
-    // last 365 days' space heating means. Flow rate is implied: mean heat /
-    // (cp × mean ΔT), so it doesn't depend on the flow meter's units
-    function flow_dT() {
-        var fr = mv("flowrate_coldest_days"), dt = mv("dT_coldest_days");
-        if (fr && dt) return { fr: fr, dt: dt, source: "coldest" };
-        var t = last365();
-        if (!t) return null;
-        var fT = num(t.space_flowT_mean), rT = num(t.space_returnT_mean), q = num(t.space_heat_mean);
-        if (fT === null || rT === null || !q || fT - rT < 0.5) return null;
-        var d = fT - rT;
-        return {
-            fr: { value: q / (CP_FLOW * 1000 * d) * 60, lower: null, upper: null, details: { heat_kw: q / 1000, days: [] } },
-            dt: { value: d, lower: null, upper: null, details: {} },
-            source: "year"
-        };
+    // Chips for the days behind a measurement, each opening its day: the date,
+    // main and a dimmer sub
+    function chips(days, f) {
+        return days && days.length ? '<div class="hp-sys-chips">' + days.map(f).join('') + '</div>' : '';
+    }
+    function day_chip(d, main, sub, title, data) {
+        return period(d.start, d.end, '<span class="hp-sys-badge">' + chip_date(d.start) + ' · ' + main +
+            (sub ? ' <span class="hp-sys-badge-sub">' + sub + '</span>' : '') + '</span>', title, data);
+    }
+    function hhmm(t) { return new Date(t * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }); }
+    // A peak 4 h window, opening it
+    function peak_link(p, text) {
+        return period(p.start_time, p.end_time, text,
+            date(p.start_time, true) + (p.details && p.details.outsideT !== null ? ", " + p.details.outsideT + " °C outside" : ""));
     }
 
     // -- Sizing: heat pump output against design and measured heat loss, -----
@@ -124,69 +146,49 @@ function measurements_card_render() {
         var meas = auto ? auto.value : null, meas_r = auto && auto.upper !== null ? auto.upper - auto.value : 0;
         // Observed on the coldest days of the last year (the flow temperature card's days)
         var cold = mv("heat_coldest_days"), peak_4h = mv("heat_peak_4h");
-        var hd = heatdemand_data, hd_none = hd && (hd.message || (hd.rows && hd.rows.length < 3));
-        if (!hp || (!design && !meas)) {
-            if (hd_none) return "";
-            return '<div class="hp-sys-feature has-hd' + (heatdemand_state.open ? ' is-wide' : '') + '"><div class="hp-sys-feature-head"><span class="app-live-label">Sizing</span>' +
-                (hp ? '<span class="hp-sys-feature-value text-hp-heat">' + fmt(hp, 1) + '<span class="hp-sys-unit">kW heat pump</span></span>' : '') +
-                '</div>' + heatdemand_html() + '</div>';
-        }
+        var hd = heatdemand_data, hd_html = hd && (hd.message || (hd.rows && hd.rows.length < 3)) ? '' : heatdemand_html();
+        var value = hp ? fmt(hp, 1) + unit("kW heat pump") : '';
+        if (!hp || (!design && !meas)) return hd_html ? tile("Sizing", value, "text-hp-heat", hd_html, "", heatdemand_state.open) : "";
 
         var hi = Math.max(hp, max_out || 0, design || 0, meas ? meas + meas_r : 0,
             peak_4h ? peak_4h.value : 0, cold ? cold.value : 0) * 1.12;
 
-        var bar = '<div class="hp-sys-scale">';
-        bar += '<div class="hp-sys-scale-fill is-heat" style="width:' + pct(hp, 0, hi) + '%"></div>';
-        if (max_out && max_out > hp) {
-            bar += '<div class="hp-sys-scale-fill is-heat-max" style="left:' + pct(hp, 0, hi) + '%;width:' + (pct(max_out, 0, hi) - pct(hp, 0, hi)) + '%"></div>';
-        }
+        var bar = scale(0, hi, 'hp-sys-scale').raw('<div class="hp-sys-scale-fill is-heat" style="width:' + pct(hp, 0, hi) + '%"></div>');
+        if (max_out && max_out > hp) bar.band(hp, max_out, 'hp-sys-scale-fill is-heat-max');
         if (meas) {
-            bar += '<div class="hp-sys-scale-band" style="left:' + pct(meas - meas_r, 0, hi) + '%;width:' + (pct(meas + meas_r, 0, hi) - pct(meas - meas_r, 0, hi)) + '%"></div>';
-            bar += '<div class="hp-sys-scale-dot" style="left:' + pct(meas, 0, hi) + '%"></div>';
             var a = auto.details || {};
             var how = "Line fitted to " + (a.days || auto.samples) + " days of daily heat against inside - outside temperature difference" +
-                (has(a.design_dT) ? ", read off at ΔT " + fmt(a.design_dT, 1) + " K" : "") +
+                (has(a.design_dT) ? ", read off at ΔT " + fmt(a.design_dT, 1) + " K" + (has(a.design_roomT) ? " (" + fmt(a.design_roomT, 1) + " °C inside)" : "") : "") +
                 (a.extrapolated ? ", beyond the coldest day" + (has(a.max_dT) ? " (ΔT " + fmt(a.max_dT, 1) + " K)" : "") : "") +
                 (auto.upper !== null ? ". 80% range " + fmt(auto.lower, 1) + " to " + fmt(auto.upper, 1) + " kW" : "");
-            bar += '<div class="hp-sys-scale-tag is-below" style="left:' + pct(meas, 0, hi) + '%" title="' + esc(how) + '">Estimated ' + fmt(meas, 1) + ' kW' + (a.extrapolated ? ' (extrapolated)' : '') + '</div>';
+            bar.band(meas - meas_r, meas + meas_r).mark(meas, 'hp-sys-scale-dot')
+                .tag(meas, 'Estimated ' + fmt(meas, 1) + ' kW' + (a.extrapolated ? ' (extrapolated)' : ''), true, how);
         }
-        if (design) {
-            bar += '<div class="hp-sys-scale-tick" style="left:' + pct(design, 0, hi) + '%"></div>';
-            bar += '<div class="hp-sys-scale-tag is-above" style="left:' + pct(design, 0, hi) + '%">Design ' + fmt(design, 1) + ' kW</div>';
-        }
+        if (design) bar.design(design, 'Design ' + fmt(design, 1) + ' kW');
         // Highest of the coldest days (kWh / 24) and highest 4 hours on them
         [[cold, "Highest coldest day"], [peak_4h, "Peak 4 h"]].forEach(function (p) {
-            if (!p[0]) return;
-            bar += '<div class="hp-sys-scale-peak" style="left:' + pct(p[0].value, 0, hi) + '%" title="' + p[1] + ' ' + fmt(p[0].value, 2) + ' kW"></div>';
+            if (p[0]) bar.mark(p[0].value, 'hp-sys-scale-peak', p[1] + ' ' + fmt(p[0].value, 2) + ' kW');
         });
-        bar += '</div>';
 
-        var note = '';
+        var note = '', day_chips = '';
         if (cold) {
             // The highest of the coldest days, with its outside temperature, opening that day
             var c = cold.details || {};
             note += 'Highest: <b>' + period(cold.start_time, cold.end_time, fmt(cold.value, 1) + ' kW',
                 date(cold.start_time) + ', mean heat output over the day in all modes (' + c.heat_kwh + ' kWh / 24); open with it highlighted', { heatkw: cold.value }) + ' 24 h mean</b>' +
                 (has(c.outsideT) ? ' at ' + fmt(c.outsideT, 1) + '°C outside' : '');
-            if (c.days && c.days.length) {
-                note += '<div class="hp-sys-chips">';
-                c.days.forEach(function (d) {
-                    note += period(d.start, d.end, '<span class="hp-sys-badge">' + chip_date(d.start) + ' · ' + fmt(d.heat_kw, 1) + ' kW' +
-                        ' <span class="hp-sys-badge-sub">' + fmt(d.outsideT, 1) + '° out</span></span>',
-                        date(d.start) + ", " + d.heat_kwh + " kWh (" + d.space_kw + " kW space heating), " + d.outsideT + " °C outside (weighted by space heating output; day mean " + d.outsideT_day + " °C)" +
-                        (d.heat_4h !== null ? ", highest 4 h " + d.heat_4h + " kW" : ""), { heatkw: d.heat_kw });
-                });
-                note += '</div>';
-            }
+            day_chips = chips(c.days, function (d) {
+                return day_chip(d, fmt(d.heat_kw, 1) + ' kW', fmt(d.outsideT, 1) + '° out',
+                    date(d.start) + ", " + d.heat_kwh + " kWh (" + d.space_kw + " kW space heating), " + d.outsideT + " °C outside (weighted by space heating output; day mean " + d.outsideT_day + " °C)" +
+                    (d.heat_4h !== null ? ", highest 4 h " + d.heat_4h + " kW" : ""), { heatkw: d.heat_kw });
+            });
+            note += day_chips;
         }
-        if (peak_4h) note += (note && !(cold && cold.details && cold.details.days && cold.details.days.length) ? '<br>' : '') + 'Peak: <b>' + period(peak_4h.start_time, peak_4h.end_time, fmt(peak_4h.value, 1) + ' kW',
-            date(peak_4h.start_time, true) + (peak_4h.details && peak_4h.details.outsideT !== null ? ", " + peak_4h.details.outsideT + " °C outside" : "")) +
+        // After the chips, which end the line
+        if (peak_4h) note += (note && !day_chips ? '<br>' : '') + 'Peak: <b>' + peak_link(peak_4h, fmt(peak_4h.value, 1) + ' kW') +
             ' 4 h mean</b> on ' + esc(date(peak_4h.start_time, true));
 
-        return '<div class="hp-sys-feature has-hd' + (heatdemand_state.open ? ' is-wide' : '') + '">' +
-            '<div class="hp-sys-feature-head"><span class="app-live-label">Sizing</span>' +
-            '<span class="hp-sys-feature-value text-hp-heat">' + fmt(hp, 1) + '<span class="hp-sys-unit">kW heat pump</span></span></div>' +
-            bar + '<div class="hp-sys-feature-note">' + note + '</div>' + (hd_none ? '' : heatdemand_html()) + '</div>';
+        return tile("Sizing", value, "text-hp-heat", bar.html() + note_html(note) + hd_html, "", heatdemand_state.open);
     }
 
     // -- Flow temperature: design against measured on the coldest days --------
@@ -204,23 +206,14 @@ function measurements_card_render() {
         var hi = Math.ceil(Math.max(55, Math.max.apply(null, vals) + 5) / 5) * 5;
         var dot = has(m.design_temp) ? fmt(m.design_temp, 1) + "°C" : "design";
 
-        var bar = '<div class="hp-sys-scale is-flow">';
+        var bar = scale(lo, hi, 'hp-sys-scale is-flow');
         if (meas) {
             // Band from the lowest to the highest of the coldest days, dot at the highest
-            if (cold.lower !== null && cold.upper !== null)
-                bar += '<div class="hp-sys-scale-band is-flow" style="left:' + pct(cold.lower, lo, hi) + '%;width:' + (pct(cold.upper, lo, hi) - pct(cold.lower, lo, hi)) + '%" title="Coldest days ' + fmt(cold.lower, 1) + ' to ' + fmt(cold.upper, 1) + '°C"></div>';
-            bar += '<div class="hp-sys-scale-dot is-flow" style="left:' + pct(meas, lo, hi) + '%"></div>';
-            bar += '<div class="hp-sys-scale-tag is-below" style="left:' + pct(meas, lo, hi) + '%">Measured ' + fmt(meas, 1) + '°C</div>';
+            if (cold.lower !== null && cold.upper !== null) bar.band(cold.lower, cold.upper, 'hp-sys-scale-band is-flow', 'Coldest days ' + fmt(cold.lower, 1) + ' to ' + fmt(cold.upper, 1) + '°C');
+            bar.measured(meas, 'Measured ' + fmt(meas, 1) + '°C', 'is-flow');
         }
-        if (design) {
-            bar += '<div class="hp-sys-scale-tick" style="left:' + pct(design, lo, hi) + '%"></div>';
-            bar += '<div class="hp-sys-scale-tag is-above" style="left:' + pct(design, lo, hi) + '%">Design ' + fmt(design, 1) + '°C</div>';
-        }
-        if (peak) {
-            bar += '<div class="hp-sys-scale-peak is-flow" style="left:' + pct(peak.value, lo, hi) + '%" title="Peak 4 h ' + fmt(peak.value, 1) + '°C"></div>';
-        }
-        bar += '<div class="hp-sys-scale-end is-lo">' + lo + '°</div><div class="hp-sys-scale-end is-hi">' + hi + '°</div>';
-        bar += '</div>';
+        if (design) bar.design(design, 'Design ' + fmt(design, 1) + '°C');
+        if (peak) bar.mark(peak.value, 'hp-sys-scale-peak is-flow', 'Peak 4 h ' + fmt(peak.value, 1) + '°C');
 
         var note = "Design flow temperature at " + esc(dot) + " outside";
         if (meas) {
@@ -232,26 +225,16 @@ function measurements_card_render() {
                 note += ', <b>' + fmt(Math.abs(d), 1) + '°C ' + (d < 0 ? 'cooler' : 'warmer') + '</b> than designed at ' + esc(dot);
             }
             // The coldest days, coldest first, each opening its day
-            if (c.days && c.days.length) {
-                note += '<div class="hp-sys-chips">';
-                c.days.forEach(function (d) {
-                    note += period(d.start, d.end, '<span class="hp-sys-badge">' + chip_date(d.start) + ' · ' + fmt(d.flowT, 1) + '°' +
-                        ' <span class="hp-sys-badge-sub">' + fmt(d.outsideT, 1) + '° out</span></span>',
-                        date(d.start) + ", " + d.outsideT + " °C outside (weighted by space heating output; day mean " + d.outsideT_day + " °C), " + d.space_kwh + " kWh space heating" +
-                        (d.flowT_4h !== null ? ", highest 4 h " + d.flowT_4h + " °C" : ""), { flowt: d.flowT, outsidet: d.outsideT });
-                });
-                note += '</div>';
-            }
-            if (peak) note += 'Peak 4 h: ' + period(peak.start_time, peak.end_time, '<b>' + fmt(peak.value, 1) + '°C</b>',
-                date(peak.start_time, true) + (peak.details && peak.details.outsideT !== null ? ", " + peak.details.outsideT + " °C outside" : "")) +
-                ' on ' + esc(date(peak.start_time, true));
+            note += chips(c.days, function (d) {
+                return day_chip(d, fmt(d.flowT, 1) + '°', fmt(d.outsideT, 1) + '° out',
+                    date(d.start) + ", " + d.outsideT + " °C outside (weighted by space heating output; day mean " + d.outsideT_day + " °C), " + d.space_kwh + " kWh space heating" +
+                    (d.flowT_4h !== null ? ", highest 4 h " + d.flowT_4h + " °C" : ""), { flowt: d.flowT, outsidet: d.outsideT });
+            });
+            if (peak) note += 'Peak 4 h: ' + peak_link(peak, '<b>' + fmt(peak.value, 1) + '°C</b>') + ' on ' + esc(date(peak.start_time, true));
             if (!c.dhw_split) note += '<br>No hot water flag: may include cylinder reheats';
         }
-        var head = meas || design;
-        return '<div class="hp-sys-feature">' +
-            '<div class="hp-sys-feature-head"><span class="app-live-label">Flow temperature</span>' +
-            '<span class="hp-sys-feature-value text-hp-flow">' + fmt(head, 1) + '<span class="hp-sys-unit">°C ' + (meas ? 'measured' : 'design') + '</span></span></div>' +
-            bar + '<div class="hp-sys-feature-note">' + note + '</div>' + map + '</div>';
+        return tile("Flow temperature", fmt(meas || design, 1) + unit('°C ' + (meas ? 'measured' : 'design')), "text-hp-flow",
+            bar.html(lo + '°', hi + '°') + note_html(note) + map);
     }
 
     // -- Outside design temperature: measured 99.6% and 99.0% against the form -
@@ -259,7 +242,7 @@ function measurements_card_render() {
         var d996 = mv("design_outsideT_996"), d990 = mv("design_outsideT_990");
         var design = has(m.design_temp) ? m.design_temp * 1 : null;
         if (!d996) return tile("Outside design temperature", design !== null ? fmt(design, 1) + unit("°C design") : "–", "text-hp-flow",
-            '<div class="hp-sys-feature-note">Needs a complete year of outside temperature' + (design !== null ? '; the form\'s design temperature until then.' : '.') + '</div>');
+            note_html('Needs a complete year of outside temperature' + (design !== null ? '; the form\'s design temperature until then.' : '.')));
         var t996 = d996.value, t990 = d990 ? d990.value : null;
         var det = d996.details || {}, ch = det.coldest_hour;
 
@@ -267,22 +250,15 @@ function measurements_card_render() {
         var lo = Math.floor(Math.min.apply(null, vals) - 2), hi = Math.ceil(Math.max.apply(null, vals) + 2);
         if (hi - lo < 8) hi = lo + 8;
 
-        var bar = '<div class="hp-sys-scale is-outside">';
-        if (t990 !== null) bar += '<div class="hp-sys-scale-band" style="left:' + pct(t996, lo, hi) + '%;width:' + (pct(t990, lo, hi) - pct(t996, lo, hi)) + '%" title="99.6% to 99.0%"></div>';
-        if (t990 !== null) bar += '<div class="hp-sys-scale-peak is-outside" style="left:' + pct(t990, lo, hi) + '%" title="99.0%: ' + fmt(t990, 1) + '°C"></div>';
-        bar += '<div class="hp-sys-scale-dot is-outside" style="left:' + pct(t996, lo, hi) + '%"></div>';
-        bar += '<div class="hp-sys-scale-tag is-below" style="left:' + pct(t996, lo, hi) + '%">99.6% ' + fmt(t996, 1) + '°C</div>';
-        if (ch) bar += '<div class="hp-sys-scale-peak is-cold" style="left:' + pct(ch.outsideT, lo, hi) + '%" title="Coldest hour ' + fmt(ch.outsideT, 1) + '°C"></div>';
-        if (design !== null) {
-            bar += '<div class="hp-sys-scale-tick" style="left:' + pct(design, lo, hi) + '%"></div>';
-            bar += '<div class="hp-sys-scale-tag is-above" style="left:' + pct(design, lo, hi) + '%">Design ' + fmt(design, 1) + '°C</div>';
-        }
-        bar += '<div class="hp-sys-scale-end is-lo">' + lo + '°</div><div class="hp-sys-scale-end is-hi">' + hi + '°</div></div>';
+        var bar = scale(lo, hi, 'hp-sys-scale is-outside');
+        if (t990 !== null) bar.band(t996, t990, null, '99.6% to 99.0%').mark(t990, 'hp-sys-scale-peak is-outside', '99.0%: ' + fmt(t990, 1) + '°C');
+        bar.measured(t996, '99.6% ' + fmt(t996, 1) + '°C', 'is-outside');
+        if (ch) bar.mark(ch.outsideT, 'hp-sys-scale-peak is-cold', 'Coldest hour ' + fmt(ch.outsideT, 1) + '°C');
+        if (design !== null) bar.design(design, 'Design ' + fmt(design, 1) + '°C');
 
         var years = det.blocks && det.blocks.length ? det.blocks.length : null;
-        var note = '';
-        if (ch) note += 'Coldest hour: ' + period(ch.start, ch.end, '<b>' + fmt(ch.outsideT, 1) + '°C</b>', date(ch.start, true)) + ' on ' + esc(date(ch.start, true));
-        return tile("Outside design temperature", fmt(t996, 1) + unit("°C 99.6%"), "hp-ms-cold", bar + '<div class="hp-sys-feature-note">' + note + '</div>', false, "",
+        var note = ch ? 'Coldest hour: ' + period(ch.start, ch.end, '<b>' + fmt(ch.outsideT, 1) + '°C</b>', date(ch.start, true)) + ' on ' + esc(date(ch.start, true)) : '';
+        return tile("Outside design temperature", fmt(t996, 1) + unit("°C 99.6%"), "hp-ms-cold", bar.html(lo + '°', hi + '°') + note_html(note),
             about("The outside temperature the heating should be designed for, from this location's own weather.", [
                 ["99.6%", "Hourly outside temperature is colder than this for <b>35 hours a year</b>." +
                     (t990 !== null ? " The 99.0% figure, <b>" + fmt(t990, 1) + "°C</b>, for 88 hours." : "")],
@@ -291,52 +267,85 @@ function measurements_card_render() {
             ]));
     }
 
+    // -- Room temperature: on the coldest days, against the typical range while heating
+    // From the nightly roomT_coldest_days and roomT_heating (the daily stats'
+    // room temperature, days with enough room data). No room feed, no figures
+    function room() {
+        // Always one decimal place, so 19.0 doesn't read as 19
+        function t1(v) { return (+v).toFixed(1); }
+        var cold = mv("roomT_coldest_days"), typ = mv("roomT_heating"), pk = mv("roomT_peak_4h"), low = mv("roomT_low_4h");
+        if (!cold && !typ) return tile("Room temperature", "–", "text-hp-heat", note_html("No room temperature data in the latest year"));
+        var vals = [ROOM];
+        [cold, typ, pk, low].forEach(function (x) { if (x) vals.push(x.value, x.lower, x.upper); });
+        vals = vals.filter(function (v) { return v !== null && v !== undefined; });
+        var lo = Math.floor(Math.min.apply(null, vals) - 2), hi = Math.ceil(Math.max.apply(null, vals) + 2);
+        if (hi - lo < 8) hi = lo + 8;
+
+        // The typical range while heating shaded, its median a line; the coldest
+        // days' range and mean, and their highest and lowest 4 hours; the heat
+        // loss design room temperature
+        var bar = scale(lo, hi, 'hp-sys-scale is-room');
+        if (typ) bar.band(typ.lower, typ.upper, 'hp-ms-typical', 'While heating: ' + t1(typ.lower) + ' to ' + t1(typ.upper) + '°C, the middle 80% of space heating heat')
+            .mark(typ.value, 'hp-ms-typical-mid', 'Median while heating ' + t1(typ.value) + '°C');
+        if (cold) {
+            if (cold.lower !== null && cold.upper !== null && cold.upper > cold.lower) bar.band(cold.lower, cold.upper);
+            bar.measured(cold.value, 'Coldest days ' + t1(cold.value) + '°C', 'is-room');
+        }
+        if (pk) bar.mark(pk.value, 'hp-sys-scale-peak', 'Highest 4 h ' + t1(pk.value) + '°C');
+        if (low) bar.mark(low.value, 'hp-sys-scale-peak is-cold', 'Lowest 4 h ' + t1(low.value) + '°C');
+        bar.design(ROOM, 'Design ' + t1(ROOM) + '°C');
+
+        var notes = [];
+        if (typ) notes.push('While heating: <b>' + t1(typ.lower) + '–' + t1(typ.upper) + '°C</b>, median ' + t1(typ.value) + '°C');
+        // The 4 hour windows with their times, each opening its window
+        function win(x, label) {
+            return x ? label + ' <b>' + peak_link(x, t1(x.value) + '°C') + '</b> ' + hhmm(x.start_time) + '–' + hhmm(x.end_time) + ' on ' + chip_date(x.start_time) : '';
+        }
+        var wins = [win(pk, 'Highest 4 h'), win(low, 'lowest')].filter(function (t) { return t; });
+        if (wins.length) notes.push(wins.join('; '));
+        if (!cold) notes.push('No room temperature data on the coldest days');
+        var note = notes.join('<br>');
+        return tile("Room temperature", cold ? t1(cold.value) + unit("°C coldest days") : "–", "text-hp-heat",
+            bar.html(lo + '°', hi + '°') + note_html(note),
+            about("Room temperature from the room sensor: on the coldest days, and its typical range while heating.", [
+                ["Coldest days", cold ? "The mean of each day's room temperature on the " + cold.samples + " coldest days of the last year, the same days as the flow temperature tile." : ""],
+                ["Highest and lowest 4 h", pk || low ? "The warmest and coolest 4 hours in a row on any of those days, from hourly means. " +
+                    "A sunny afternoon or cooking can set the highest as well as heating: the time shows when." : ""],
+                ["While heating", typ ? "Each day of the last year weighted by its space heating heat, from " + typ.samples + " days. Shaded: the middle 80% of that heat. Line: the median." : ""],
+                ["Design", "The heat demand estimate on the sizing bar is read off at " + ROOM + "°C inside."],
+                ["Data", "Days with at least 95% room temperature data only. One sensor, so one room: others can differ."]
+            ]));
+    }
+
     // -- Emitter capacity: measured at ΔT50 against what the form implies ------
     function emitters() {
         // From the steady running episodes (signature/list), loaded when the card
-        // opens and worked out in the browser; the example until then, or when
-        // the system has no usable episodes
+        // opens and worked out in the browser (emitter_load)
         var em = window.hp_ms_emitter, e = em && em.e ? em.e : null;
-        if (!e) return tile("Emitter capacity", "–", "text-hp-heat", '<div class="hp-sys-feature-note">' +
-            (em && em.message ? esc(em.message) : 'Loading the steady running episodes…') + '</div>');
-        var fd = flow_dT(), need_dT = fd ? fd.dt.value : EMITTER_DT;
-        var det = e.details || {}, n = det.exponent || 1.3;
+        if (!e) return tile("Emitter capacity", "–", "text-hp-heat", note_html(em && em.message ? esc(em.message) : 'Loading the steady running episodes…'));
+        var det = e.details, n = det.exponent;
         // Implied by the form: its heat loss at its design flow temperature,
         // with the assumed flow - return and room temperatures
-        var implied = null, mwt = num(m.flow_temp) ? m.flow_temp - EMITTER_DT / 2 : null;
+        var implied = null, mwt = num(m.flow_temp) ? m.flow_temp - DESIGN_DT / 2 : null;
         if (num(m.heat_loss) && mwt && mwt > ROOM + 2) implied = m.heat_loss / Math.pow((mwt - ROOM) / 50, n);
-        // Flow temperature these emitters need for the estimated heat loss at design
-        var hl = mv("heat_loss_design"), need = null;
-        if (hl) need = ROOM + 50 * Math.pow(hl.value / e.value, 1 / n) + need_dT / 2;
+        // Flow temperature these emitters need for the estimated heat loss at
+        // design, at the measured coldest days' ΔT
+        var hl = mv("heat_loss_design"), dt = mv("dT_coldest_days"), need = null;
+        if (hl && dt) need = ROOM + 50 * Math.pow(hl.value / e.value, 1 / n) + dt.value / 2;
 
-        // Distribution of capacity over the episodes, weighted by heat: example
-        // from the peaks; real data will carry the curve itself
-        var peaks = det.peaks || [{ kw: e.value, share: 1, sd: 0.6 }];
-        var x_hi = Math.ceil(Math.max(det.x_max || (e.upper || e.value) * 1.25, (implied || 0) * 1.1)), x_lo = 0;
+        // Distribution of capacity over the episodes, weighted by heat: the KDE
+        // on its own grid from 0, cut at the scale's end
+        var x_hi = Math.ceil(Math.max(det.x_max, (implied || 0) * 1.1));
         var pts = [], ymax = 0;
-        if (det.curve) {
-            // The episodes' KDE, on its own grid from 0
-            det.curve.x.forEach(function (x, i) { if (x <= x_hi) { pts.push([x, det.curve.d[i]]); if (det.curve.d[i] > ymax) ymax = det.curve.d[i]; } });
-        } else {
-            for (var i = 0; i <= 120; i++) {
-                var x = x_lo + (x_hi - x_lo) * i / 120, y = 0;
-                peaks.forEach(function (p) { y += p.share / p.sd * Math.exp(-0.5 * Math.pow((x - p.kw) / p.sd, 2)); });
-                pts.push([x, y]); if (y > ymax) ymax = y;
-            }
-        }
-        var dist_d = "M0,60 " + pts.map(function (p) { return "L" + fmt(300 * (p[0] - x_lo) / (x_hi - x_lo), 1) + "," + fmt(60 - 54 * p[1] / ymax, 1); }).join(" ") + " L300,60 Z";
-        var dist = '<div class="hp-ms-dist"><svg viewBox="0 0 300 60" preserveAspectRatio="none" aria-hidden="true"><path d="' + dist_d + '"/></svg>';
-        if (e.lower !== null && e.upper !== null) dist += '<div class="hp-ms-dist-band" style="left:' + pct(e.lower, x_lo, x_hi) + '%;width:' + (pct(e.upper, x_lo, x_hi) - pct(e.lower, x_lo, x_hi)) + '%" title="80% of heat: ' + fmt(e.lower, 1) + ' to ' + fmt(e.upper, 1) + ' kW"></div>';
-        dist += '<div class="hp-ms-dist-line" style="left:' + pct(e.value, x_lo, x_hi) + '%"></div>';
-        dist += '<div class="hp-sys-scale-tag is-below" style="left:' + pct(e.value, x_lo, x_hi) + '%">Measured ' + fmt(e.value, 1) + ' kW</div>';
-        if (implied) {
-            dist += '<div class="hp-sys-scale-tick" style="left:' + pct(implied, x_lo, x_hi) + '%"></div>';
-            dist += '<div class="hp-sys-scale-tag is-above" style="left:' + pct(implied, x_lo, x_hi) + '%">Form ' + fmt(implied, 1) + ' kW</div>';
-        }
-        dist += '<div class="hp-sys-scale-end is-lo">0</div><div class="hp-sys-scale-end is-hi">' + x_hi + ' kW</div></div>';
+        det.curve.x.forEach(function (x, i) { if (x <= x_hi) { pts.push([x, det.curve.d[i]]); if (det.curve.d[i] > ymax) ymax = det.curve.d[i]; } });
+        var dist_d = "M0,60 " + pts.map(function (p) { return "L" + fmt(300 * p[0] / x_hi, 1) + "," + fmt(60 - 54 * p[1] / ymax, 1); }).join(" ") + " L300,60 Z";
+        var dist = scale(0, x_hi, 'hp-ms-dist').raw('<svg viewBox="0 0 300 60" preserveAspectRatio="none" aria-hidden="true"><path d="' + dist_d + '"/></svg>');
+        if (e.lower !== null && e.upper !== null) dist.band(e.lower, e.upper, 'hp-ms-dist-band', '80% of heat: ' + fmt(e.lower, 1) + ' to ' + fmt(e.upper, 1) + ' kW');
+        dist.mark(e.value, 'hp-ms-dist-line').tag(e.value, 'Measured ' + fmt(e.value, 1) + ' kW', true);
+        if (implied) dist.design(implied, 'Form ' + fmt(implied, 1) + ' kW');
 
         var note = '';
-        var minor = peaks.filter(function (p) { return Math.abs(p.kw - e.value) > 1; });
+        var minor = det.peaks.filter(function (p) { return Math.abs(p.kw - e.value) > 1; });
         if (minor.length) note += 'A second peak at ' + minor.map(function (p) { return '<b>' + fmt(p.kw, 1) + ' kW</b> (' + Math.round(100 * p.share) + '% of heat)'; }).join(", ") + ': rooms or a zone switched off.';
         if (implied) note += (note ? '<br>' : '') + 'Form: ' + fmt(m.heat_loss, 1) + ' kW at ' + fmt(m.flow_temp, 0) + '°C flow implies <b>' + fmt(implied, 1) + ' kW</b>.';
         if (need) {
@@ -346,70 +355,60 @@ function measurements_card_render() {
         }
         note += ' <a href="' + path + 'emitter?id=' + config.id + '" target="_blank" rel="noopener">Emitter explorer</a>';
         return tile("Emitter capacity", fmt(e.value, 1) + unit("kW at ΔT50"), "text-hp-heat",
-            dist + '<div class="hp-sys-feature-note">' + note + '</div>', false, "",
+            dist.html('0', x_hi + ' kW') + note_html(note),
             about("How much heat the emitters give out at a <b>50 K</b> mean water to room difference, the usual radiator rating.", [
                 ["Measured", "From " + e.samples + " steady running periods, weighted by heat." +
                     (e.lower !== null ? " 80% of the heat falls within <b>" + fmt(e.lower, 1) + "–" + fmt(e.upper, 1) + " kW</b>." : "")],
                 ["Assumed", "Exponent " + n + " (radiators; underfloor heating is nearer 1.1)."],
-                ["Form figure", "Worked out from the form's design heat and flow temperature, with " + EMITTER_DT + " K flow − return and a " + ROOM + "°C room."]
+                ["Form figure", "Worked out from the form's design heat and flow temperature, with " + DESIGN_DT + " K flow − return and a " + ROOM + "°C room."]
             ]));
     }
 
     // -- Flow rate and flow - return ΔT: measured on the coldest days against design
+    // From the nightly dT_coldest_days and flowrate_coldest_days (the daily
+    // stats, heat-weighted). Flow rate is implied: heat / (cp × ΔT), so it
+    // doesn't depend on the flow meter's units
     function flowrate() {
-        var f = flow_dT();
-        if (!f) return "";
-        var fr = f.fr, dt = f.dt;
+        var fr = mv("flowrate_coldest_days"), dt = mv("dT_coldest_days");
+        if (!fr || !dt) return "";
         var rmin = num(m.hp_min_flowrate), rmax = num(m.hp_max_flowrate);
-        // Heat loss to carry at design: the estimate from the data, else the form
-        var hl = mv("heat_loss_design"), q_design = hl ? hl.value : num(m.heat_loss);
-        var need = q_design ? q_design / (CP_FLOW * DESIGN_DT) * 60 : null;
+        // Flow rate the form's heat loss needs at the assumed design ΔT
+        var need = num(m.heat_loss) ? m.heat_loss / (CP_FLOW * DESIGN_DT) * 60 : null;
 
-        // Flow rate bar: rated range shaded, measured dot and day range, flow rate needed at design ΔT
+        // Rated range shaded, measured dot and day range, flow rate needed at design ΔT
         var hi = Math.ceil(Math.max(fr.upper || fr.value, rmax || 0, need || 0) * 1.15 / 5) * 5;
-        var bar = '<div class="hp-sys-scale is-flowrate">';
-        if (rmin && rmax) bar += '<div class="hp-ms-rated" style="left:' + pct(rmin, 0, hi) + '%;width:' + (pct(rmax, 0, hi) - pct(rmin, 0, hi)) + '%" title="Rated ' + rmin + ' to ' + rmax + ' l/min (heat pump database)"></div>';
-        if (fr.lower !== null && fr.upper !== null && fr.upper > fr.lower)
-            bar += '<div class="hp-sys-scale-band" style="left:' + pct(fr.lower, 0, hi) + '%;width:' + (pct(fr.upper, 0, hi) - pct(fr.lower, 0, hi)) + '%"></div>';
-        bar += '<div class="hp-sys-scale-dot is-flowrate" style="left:' + pct(fr.value, 0, hi) + '%"></div>';
-        bar += '<div class="hp-sys-scale-tag is-below" style="left:' + pct(fr.value, 0, hi) + '%">Measured ' + fmt(fr.value, 1) + ' l/min</div>';
-        if (need) {
-            bar += '<div class="hp-sys-scale-tick" style="left:' + pct(need, 0, hi) + '%"></div>';
-            bar += '<div class="hp-sys-scale-tag is-above" style="left:' + pct(need, 0, hi) + '%">Design ' + fmt(need, 1) + ' l/min at ' + DESIGN_DT + ' K</div>';
-        }
-        bar += '<div class="hp-sys-scale-end is-lo">0</div><div class="hp-sys-scale-end is-hi">' + hi + ' l/min</div></div>';
+        var bar = scale(0, hi, 'hp-sys-scale is-flowrate');
+        if (rmin && rmax) bar.band(rmin, rmax, 'hp-ms-rated', 'Rated ' + rmin + ' to ' + rmax + ' l/min (heat pump database)');
+        if (fr.lower !== null && fr.upper !== null && fr.upper > fr.lower) bar.band(fr.lower, fr.upper);
+        bar.measured(fr.value, 'Measured ' + fmt(fr.value, 1) + ' l/min', 'is-flowrate');
+        if (need) bar.design(need, 'Design ' + fmt(need, 1) + ' l/min at ' + DESIGN_DT + ' K');
 
-        var note = '';
+        var notes = [];
         // A wider ΔT than designed lowers the mean water temperature for the same flow
-        if (dt.value > DESIGN_DT + 0.5) note += (note ? ' ' : '') + 'The wider ΔT puts mean water ' + fmt((dt.value - DESIGN_DT) / 2, 1) + ' K lower for the same flow temperature.';
+        if (dt.value > DESIGN_DT + 0.5) notes.push('The wider ΔT puts mean water ' + fmt((dt.value - DESIGN_DT) / 2, 1) + ' K lower for the same flow temperature.');
         // The rated range is shaded on the bar: only said when outside it or at the top
         if (rmin && rmax && (fr.value < rmin || fr.value > rmax * 0.97))
-            note += (note ? '<br>' : '') + '<b>' + (fr.value < rmin ? 'Below' : 'At the top of') + ' the rated range</b> (' + rmin + '–' + rmax + ' l/min).';
-        if (fr.details.days && fr.details.days.length) {
-            note += '<div class="hp-sys-chips">';
-            fr.details.days.forEach(function (d) {
-                note += period(d.start, d.end, '<span class="hp-sys-badge">' + chip_date(d.start) + ' · ' + fmt(d.flowrate, 1) + ' l/min · ' + fmt(d.dT, 1) + ' K</span>',
-                    date(d.start) + ', ' + d.outsideT + ' °C outside. Open with the ' + (d.weighting == "time" ? 'space heating mean' : 'heat-weighted') + ' flow, return and heat highlighted',
-                    { dt: d.dT, flowrate: d.flowrate, hkw: d.heat_kw, weighting: d.weighting || "heat" });
-            });
-            note += '</div>';
-        }
+            notes.push('<b>' + (fr.value < rmin ? 'Below' : 'At the top of') + ' the rated range</b> (' + rmin + '–' + rmax + ' l/min).');
+        var note = notes.join('<br>') + chips(fr.details.days, function (d) {
+            return day_chip(d, fmt(d.flowrate, 1) + ' l/min · ' + fmt(d.dT, 1) + ' K', '',
+                date(d.start) + ', ' + d.outsideT + ' °C outside. Open with the heat-weighted flow, return and heat highlighted',
+                { dt: d.dT, flowrate: d.flowrate, hkw: d.heat_kw });
+        });
         return tile("Flow rate and ΔT", fmt(fr.value, 1) + unit("l/min, " + fmt(dt.value, 1) + " K"), "text-hp-flow",
-            bar + '<div class="hp-sys-feature-note">' + note + '</div>', false, "",
+            bar.html('0', hi + ' l/min') + note_html(note),
             about("Flow rate and the flow − return difference (ΔT) when it is cold.", [
-                ["Measured", (f.source == "coldest" ? (fr.details.weighting == "time" ? "Space heating on the 3 coldest days, time means while running" :
-                    "The 3 coldest days, weighted by heat output (all modes, hot water included)") : "Space heating over the last 365 days") + ": <b>" +
+                ["Measured", "The 3 coldest days, weighted by heat output (all modes, hot water included): <b>" +
                     fmt(dt.value, 1) + " K</b> flow − return" + (dt.lower !== null && dt.upper !== null && dt.upper > dt.lower ? " (days " + fmt(dt.lower, 1) + "–" + fmt(dt.upper, 1) + " K)" : "") + "."],
-                ["Flow rate", "Worked out as heat ÷ (cp × ΔT) from the daily stats, both weighted the same way. Not read from the flow meter, whose units differ between systems." +
-                    (has(m.hydraulic_separation) && !/^(none|no)/i.test(m.hydraulic_separation) ? " With hydraulic separation this is the heat pump side; the emitter side can differ." : "")],
-                ["Design", "The form has no design ΔT, so " + DESIGN_DT + " K is assumed."],
+                ["Flow rate", "Worked out as heat ÷ (cp × ΔT) from the daily stats, both weighted by heat. Not read from the flow meter, whose units differ between systems." +
+                    (separated ? " With hydraulic separation this is the heat pump side; the emitter side can differ." : "")],
+                ["Design", "The form's heat loss at " + DESIGN_DT + " K: the form has no design ΔT, so it is assumed."],
                 ["On the bar", rmin && rmax ? "Shaded: the rated range for this model, " + rmin + "–" + rmax + " l/min." : ""]
             ]));
     }
 
     // -- Efficiency ------------------------------------------------------------
-    // Last 365 day stats, loaded by myheatpump.js for the totals card; the card
-    // is drawn again when they arrive
+    // Last 365 day stats, loaded by myheatpump.js for the totals card, else
+    // here (last365_load); the card is drawn again when they arrive
     function last365() {
         if (window.totals && window.totals.last365) return window.totals.last365;
         if (window.hp_ms_last365) return window.hp_ms_last365;
@@ -417,71 +416,69 @@ function measurements_card_render() {
         return null;
     }
 
-    // % of Carnot, weighted by heat output, against the fleet
+    // A row of the % of Carnot tile: label with info,
+    // note, and the value with a fleet range bar
+    function eff_row(label_html, note, value_html, bar) {
+        return '<div class="hp-ms-eff-row"><div>' + label_html + '<div class="hp-ms-check-note">' + note + '</div></div>' +
+            '<div class="hp-ms-check-value"><span>' + value_html + '</span>' + (bar || '') + '</div></div>';
+    }
+
+    // % of Carnot, weighted by heat output, against the fleet; then the level
+    // against the datasheet
     function carnot() {
         var t = last365();
         if (!t && window.hp_last365_loaded) return "";
-        if (!t) return tile("% of Carnot", '<span class="hp-sys-unit">loading</span>', "", '<div class="hp-sys-feature-note">Loading the last 365 days</div>');
+        if (!t) return tile("% of Carnot", unit("loading"), "", note_html('Loading the last 365 days'));
         var prc = num(t.weighted_prc_carnot), heat = num(t.weighted_kwh_heat_running), elec = num(t.weighted_kwh_elec_running), carnot_elec = num(t.weighted_kwh_carnot_elec);
         if (!prc || !heat || !elec || !carnot_elec) return "";
-        var f = MEASUREMENTS_FLEET.prc_carnot.p, cop = heat / elec, ideal = heat / carnot_elec;
+        var F = MEASUREMENTS_FLEET.prc_carnot, f = F.p, cop = heat / elec, ideal = heat / carnot_elec;
         var flowT = num(t.weighted_flowT), outT = num(t.weighted_outsideT);
-        var rows = '<div class="hp-ms-eff-row"><div><div class="hp-ms-check-label">Against the ideal' +
+        var label = '<div class="hp-ms-check-label">Against the ideal' +
             info(about('COP as a share of the ideal (Carnot) COP at the same flow and outside temperatures. ' +
                 'Taking the temperatures out shows how well the heat pump turns lift into heat.', [
                 ['Measured', 'Weighted by heat output, over the last 365 days.'],
                 ['Ideal COP', 'Uses flow + 2 K and outside − 6 K, for the temperatures the refrigerant works at.'],
-                ['On the bar', 'Shaded: the middle 80% of ' + MEASUREMENTS_FLEET.prc_carnot.n + ' systems. Line: the median.']
-            ])) + '</div>' +
-            '<div class="hp-ms-check-note">COP ' + cop.toFixed(2) + ' of an ideal ' + ideal.toFixed(1) +
-            (flowT !== null && outT !== null ? ' at ' + fmt(flowT, 1) + '°C flow, ' + fmt(outT, 1) + '°C outside' : '') + '</div></div>' +
-            '<div class="hp-ms-check-value"><span>' + prc.toFixed(1) + unit("%") + '</span>' +
-            range_bar(prc, [f[0], f[2], f[1]], [25, 65], "%") + '</div></div>';
-        rows += level_row();
-        return tile("% of Carnot", prc.toFixed(1) + unit("%"), "text-hp-cop", rows);
+                ['On the bar', 'Shaded: the middle 80% of ' + F.n + ' systems. Line: the median.']
+            ])) + '</div>';
+        var rows = eff_row(label, 'COP ' + cop.toFixed(2) + ' of an ideal ' + ideal.toFixed(1) +
+            (flowT !== null && outT !== null ? ' at ' + fmt(flowT, 1) + '°C flow, ' + fmt(outT, 1) + '°C outside' : ''),
+            prc.toFixed(1) + unit("%"), range_bar(prc, [f[0], f[2], f[1]], [25, 65], "%"));
+        return tile("% of Carnot", prc.toFixed(1) + unit("%"), "text-hp-cop", rows + level_row());
     }
 
-    // Level against the datasheet, the fourth row of the % of Carnot tile:
-    // from the steady running episodes (loaded with the emitter tile). Other
-    // makes are measured against the Arotherm+ fit too, as a common benchmark
-    // like % of Carnot. Until the episodes load, or when there are too few,
-    // the row says why. Returns the row
+    // Level against the datasheet, from the steady running episodes (loaded
+    // with the emitter tile). Other makes are measured against the Arotherm+
+    // fit too, as a common benchmark like % of Carnot. Until the episodes
+    // load, or when there are too few, the row says why
     function level_row() {
-        var L = window.hp_ms_level, F = MEASUREMENTS_FLEET;
+        var L = window.hp_ms_level, F = MEASUREMENTS_FLEET.level;
         var arotherm = /arotherm/i.test((m.hp_manufacturer || "") + " " + (m.hp_model || ""));
         var make = [m.hp_manufacturer, m.hp_model].filter(has).join(" ") || "this heat pump";
-        var from_eps = L && L.value;
         var label = '<div class="hp-ms-check-label">Against the datasheet' +
             info(about('COP ÷ the Arotherm+ datasheet COP at the same flow and outside temperatures and output. It shows the gap, not its cause.', [
                 ['Measured', 'Steady space heating only: 30–70 rps, flow 25–45°C.'],
                 ['Other makes', !arotherm ? 'For ' + esc(make) + ' the Arotherm+ datasheet is a common benchmark, like % of Carnot.' : ''],
-                ['On the bar', 'Shaded: the middle 80% of ' + F.level.n + ' Arotherm+ systems. Line: the median.']
+                ['On the bar', 'Shaded: the middle 80% of ' + F.n + ' Arotherm+ systems. Line: the median.']
             ])) + '</div>';
-        if (!from_eps) return '<div class="hp-ms-eff-row"><div>' + label +
-            '<div class="hp-ms-check-note">' + (L && L.message ? esc(L.message) : 'Loading the steady running episodes…') + '</div></div>' +
-            '<div class="hp-ms-check-value"><span>–</span></div></div>';
-        var fl = F.level.p, v = L.value;
+        if (!(L && L.value)) return eff_row(label, L && L.message ? esc(L.message) : 'Loading the steady running episodes…', '–');
+        var fl = F.p, v = L.value;
         var gap = Math.abs(Math.round(100 * (1 / v - 1))) + '% ' + (v < 1 ? 'more' : 'less') + ' electricity for the same heat';
-        return '<div class="hp-ms-eff-row"><div>' + label +
-            '<div class="hp-ms-check-note">' + gap + ', ' + fmt(L.hours, 0) + ' h steady running</div></div>' +
-            '<div class="hp-ms-check-value"><span>' + v.toFixed(2) + '</span>' +
-            range_bar(v, [fl[0], fl[2], fl[1]], [0.7, 1.1], "") + '</div></div>';
+        return eff_row(label, gap + ', ' + fmt(L.hours, 0) + ' h steady running', v.toFixed(2), range_bar(v, [fl[0], fl[2], fl[1]], [0.7, 1.1], ""));
     }
 
     // -- Flow temperature against outside temperature, weighted by heat --------
-    // The map, shown in the Flow temperature tile under the coldest days
+    // The map, in the Flow temperature tile under the coldest days: a heading
+    // with the inferred design flow temperature and Explore, which opens the map
     function flowmap() {
         var map = flowmap_build(mv);
         if (!map) return "";
-        // Design flow temperature inferred from the map, beside its heading. With
-        // more than one band run in the cold, the value is the highest: listed on hover
+        // With more than one band run in the cold, the value is the highest: listed on hover
         var inf = mv("flowT_design_inferred"), inf_html = "";
         if (inf) {
             var idt = inf.details || {}, bands = idt.bands || [];
             inf_html = '<span class="hp-ms-subhead-value"' + (bands.length > 1 ? ' title="Highest of ' + bands.map(function (b) { return fmt(b.flowT, 1) + '°'; }).join(', ') + ' run in the cold"' : '') + '>' +
                 '<b>' + fmt(inf.value, 1) + '°C</b> at ' + fmt(idt.design_outsideT, 1) + '°C</span>';
         }
-        // Collapsed: the heading with Explore; open: the map too
         var open = hp_ms_state.map_open;
         var head = '<div class="hp-ms-subhead hp-hd-head"><span>Flow temperature map' +
             info(about('Space heating delivered at each flow and outside temperature.', [
@@ -499,7 +496,7 @@ function measurements_card_render() {
             '<div id="hp-ms-map" class="hp-ms-map"><canvas role="img" aria-label="Space heating delivered at each flow and outside temperature"></canvas><div class="hp-ms-tip" hidden></div></div></div>';
     }
 
-    // -- Volumes: the heating system and the primary loop, one card ---------
+    // -- Volume: the heating system or the primary loop, one tile with a toggle
     // From the nightly scan: system_volume from the warm-up after space heating
     // starts, loop_volume from sharp return temperature falls (mostly hot water
     // switch-overs). Each a bar from 0: a faint dot per event (the latest, up
@@ -507,41 +504,40 @@ function measurements_card_render() {
     function volumes() {
         var sv = mv("system_volume"), vol = mv("loop_volume");
         if (!sv && !vol) return "";
-        function bar(x, dp, ev) {
+        // Heating system or primary loop, whichever is measured if only one is
+        var show = !vol ? "system" : !sv ? "loop" : hp_ms_state.volume;
+        // Each button with its figure, so both read at once
+        var toggle = sv && vol ? '<div class="btn-group app-segmented hp-ms-vol-toggle">' + [["system", "Heating system", sv, 0], ["loop", "Primary loop", vol, 1]].map(function (o) {
+            return '<button type="button" class="btn' + (show == o[0] ? ' active' : '') + '" data-ms-vol="' + o[0] + '">' + o[1] + ' <b>' + fmt(o[2].value, o[3]) + ' L</b></button>';
+        }).join("") + '</div>' : '';
+        // x: the measurement, dp: decimals, col: the events' volume column
+        function part(label, x, dp, col, info_html, body) {
             var top = Math.max(x.upper !== null ? x.upper : x.value, x.value) * 1.25;
             var step = top > 50 ? 50 : top > 10 ? 5 : 1, hi = Math.ceil(top / step) * step;
-            var b = '<div class="hp-sys-scale is-vol">';
-            ev.forEach(function (v) { b += '<div class="hp-ms-event" style="left:' + pct(v, 0, hi) + '%"></div>'; });
-            if (x.lower !== null && x.upper !== null) {
-                b += '<div class="hp-sys-scale-band" style="left:' + pct(x.lower, 0, hi) + '%;width:' + (pct(x.upper, 0, hi) - pct(x.lower, 0, hi)) + '%"></div>';
-                b += '<div class="hp-sys-scale-tag is-below" style="left:' + pct((x.lower + x.upper) / 2, 0, hi) + '%">Middle 80% ' + fmt(x.lower, dp) + '–' + fmt(x.upper, dp) + ' L</div>';
-            }
-            b += '<div class="hp-sys-scale-dot is-flow" style="left:' + pct(x.value, 0, hi) + '%" title="Median ' + fmt(x.value, dp) + ' L"></div>';
-            return b + '<div class="hp-sys-scale-end is-lo">0</div><div class="hp-sys-scale-end is-hi">' + hi + ' L</div></div>';
-        }
-        function part(label, x, dp, col, about, body) {
-            var ev = ((x.details || {}).events || []).map(function (e) { return e[col]; });
-            return '<div class="hp-ms-vol-part"><div class="hp-sys-feature-head"><span class="app-live-label">' + esc(label) + info(about) + '</span>' +
-                '<span class="hp-sys-feature-value text-hp-flow">' + fmt(x.value, dp) + unit("L") + '</span></div>' + bar(x, dp, ev) + body + '</div>';
+            var bar = scale(0, hi, 'hp-sys-scale is-vol');
+            ((x.details || {}).events || []).forEach(function (e) { bar.mark(e[col], 'hp-ms-event'); });
+            if (x.lower !== null && x.upper !== null) bar.band(x.lower, x.upper).tag((x.lower + x.upper) / 2, 'Middle 80% ' + fmt(x.lower, dp) + '–' + fmt(x.upper, dp) + ' L', true);
+            bar.mark(x.value, 'hp-sys-scale-dot is-flow', 'Median ' + fmt(x.value, dp) + ' L');
+            return tile(label, fmt(x.value, dp) + unit("L"), "text-hp-flow", toggle + bar.html('0', hi + ' L') + body, info_html);
         }
 
-        var parts = '';
-        if (sv) {
+        if (show == "system") {
             var sd = sv.details || {}, b = '';
             if (num(m.hp_output)) b += fact_html("Per kW of heat pump", fmt(sv.value / m.hp_output, 0) + unit("L/kW"));
             if (m.volumiser) b += fact_html("Volumiser", "Yes");
-            parts += part("Heating system", sv, 0, 1,
+            return part("Heating system volume", sv, 0, 1,
                 about("The water in the heating system, from how quickly it warms when heating starts.", [
                     ["Method", "The heat that went into warming the water in the first half hour of " + sv.samples + " space heating starts in the last year, " +
-                        "less the emitters' output (fitted from steady running" + (sd.room == "assumed" ? ", room " + (sd.room_temperature || 20) + "°C assumed" : "") + "), " +
+                        "less the emitters' output (fitted from steady running" + (sd.room == "assumed" ? ", room " + sd.assumed_roomT + "°C assumed" :
+                            sd.room == "mixed" ? ", room " + sd.assumed_roomT + "°C assumed on " + (sd.scanned_days - sd.room_feed_days) + " of " + sd.scanned_days + " days without the room feed" : "") + "), " +
                         "÷ the rise in mean water temperature."],
                     ["Accuracy", "Radiator and heat pump metal warm up too, so it reads a little above the water volume."],
                     ["On the bar", "Dots: each start (the latest 200). Shaded: the middle 80%."]
                 ]), b);
         }
-        if (vol) {
+        {
             var d = vol.details || {}, unit_w = pv("unit_water_content");
-            var pipes = { 22: 0.32, 28: 0.54, 35: 0.83 };
+            var pipes = { 22: 0.32, 28: 0.54, 35: 0.83 };     // L per metre
             var uw = unit_w ? unit_w.value : 0;
             var each = Math.max(0, (vol.value - uw) / pipes[hp_ms_state.pipe] / 2);
             var b = '';
@@ -552,10 +548,8 @@ function measurements_card_render() {
                 '<div class="btn-group app-segmented">' + Object.keys(pipes).map(function (p) {
                     return '<button class="btn hp-ms-pipe' + (hp_ms_state.pipe == p ? ' active' : '') + '" data-pipe="' + p + '" title="' + pipes[p] + ' L per metre">' + p + ' mm</button>';
                 }).join("") + '</div><b class="hp-ms-pipe-len">' + fmt(each, 1) + unit("m") + '</b></div>';
-            if (has(m.hydraulic_separation) && !/^(none|no)/i.test(m.hydraulic_separation)) {
-                b += '<div class="hp-sys-flag"><i class="bi bi-info-circle"></i>Hydraulic separation on the form (' + esc(m.hydraulic_separation) + '): included if it is between the meter and the heat pump</div>';
-            }
-            parts += part("Primary loop", vol, 1, 3,
+            if (separated) b += '<div class="hp-sys-flag"><i class="bi bi-info-circle"></i>Hydraulic separation on the form (' + esc(m.hydraulic_separation) + '): included if it is between the meter and the heat pump</div>';
+            return part("Primary loop volume", vol, 1, 3,
                 about("The water between the heat meter's return and flow sensors, through the heat pump.", [
                     ["Method", "The time " + vol.samples + " sharp falls in return temperature in the last year (mostly hot water switch-overs) took to reach the flow sensor, × the flow rate."],
                     ["Accuracy", "Agrees with known meter positions to about ±1 L."],
@@ -563,23 +557,25 @@ function measurements_card_render() {
                     ["On the bar", "Dots: each event. Shaded: the middle 80%."]
                 ]), b);
         }
-        return '<div class="hp-sys-feature is-wide"><div class="hp-ms-vol">' + parts + '</div></div>';
     }
 
     // -- Metering and data checks ----------------------------------------------
-    // Rows from the last 365 days' stats, the feed list and the form; rows that
-    // need a feed scan show example values, greyed
+    // Rows from the last 365 days' stats, the feed list, the form and the
+    // nightly scan
     function checks() {
         var t = last365(), F = MEASUREMENTS_FLEET;
         var rows = [];
         var icon = { good: "check-circle-fill", warn: "exclamation-triangle-fill", info: "info-circle-fill" };
         var word = { good: "OK", warn: "Check", info: "Note" };
-        function row(status, label, value, note, extra, concept) {
-            rows.push('<div class="hp-ms-check is-' + status + (concept ? ' is-preview' : '') + '"><i class="bi bi-' + icon[status] + '" title="' + word[status] + '" aria-label="' + word[status] + '"></i>' +
-                '<div class="hp-ms-check-text"><div class="hp-ms-check-label">' + esc(label) + preview_tag(concept) + '</div>' + (note ? '<div class="hp-ms-check-note">' + note + '</div>' : '') + '</div>' +
+        function row(status, label, value, note, extra) {
+            rows.push('<div class="hp-ms-check is-' + status + '"><i class="bi bi-' + icon[status] + '" title="' + word[status] + '" aria-label="' + word[status] + '"></i>' +
+                '<div class="hp-ms-check-text"><div class="hp-ms-check-label">' + esc(label) + '</div>' + (note ? '<div class="hp-ms-check-note">' + note + '</div>' : '') + '</div>' +
                 '<div class="hp-ms-check-value"><span>' + value + '</span>' + (extra || '') + '</div></div>');
         }
-        function in_fleet(r) { return r.value >= r.fleet[0] && r.value <= r.fleet[1]; }
+        // A row with a fleet range bar: good within the range, status_off outside it
+        function fleet_row(v, f, status_off, label, value, note, u) {
+            row(v >= f.fleet[0] && v <= f.fleet[1] ? "good" : status_off, label, value, note, range_bar(v, f.fleet, f.scale, u));
+        }
 
         if (t) {
             var days = (t.combined_data_length || 0) / 86400;
@@ -599,7 +595,7 @@ function measurements_card_render() {
             // Room temperature feed
             var rq = num(t.quality_roomT);
             row(rq ? "good" : "warn", "Room temperature feed", rq ? "Present" : "Missing",
-                rq ? "Used for heat loss and emitter capacity (" + fmt(rq, 1) + "% of the year)" : "20°C assumed for heat loss and emitter capacity");
+                rq ? "Used for heat loss and emitter capacity (" + fmt(rq, 1) + "% of the year)" : ROOM + "°C assumed for heat loss and emitter capacity");
         }
         // Flow rate feed, from the feed list
         if (typeof feeds == "object" && feeds && Object.keys(feeds).length) {
@@ -624,9 +620,7 @@ function measurements_card_render() {
             var off_s = (t.combined_data_length || 0) - (t.running_data_length || 0);
             if (off_s > 86400 && has(t.combined_elec_kwh) && has(t.running_elec_kwh)) {
                 var sb = (t.combined_elec_kwh - t.running_elec_kwh) * 1000 / (off_s / 3600);
-                var r = { value: sb, fleet: [8, 21], scale: [0, 40] };
-                row(in_fleet(r) ? "good" : "info", "Standby power", fmt(sb, 0) + unit("W"), "Mean while not running, including pump overrun",
-                    range_bar(sb, r.fleet, r.scale, " W"));
+                fleet_row(sb, F.standby_power, "info", "Standby power", fmt(sb, 0) + unit("W"), "Mean while not running, including pump overrun", " W");
             }
             // Starts per day
             if (has(t.combined_starts) && days > 1) row("info", "Starts per day", fmt(t.combined_starts / days, 1), "Compressor starts, last 365 days");
@@ -635,27 +629,22 @@ function measurements_card_render() {
 
         // Heat meter checks from the nightly scan's pump-only and running samples
         var mk = mv("meter_k"), pp = mv("pump_only_power");
-        function scan_row(x, f, status_off, label, value, note, u) {
-            var r = { value: x.value, fleet: f.fleet };
-            row(in_fleet(r) ? "good" : status_off, label, value, note, range_bar(x.value, f.fleet, f.scale, u));
-        }
         // Heat ÷ (flow rate × ΔT) as a % of water's 4150 J/L/K ÷ 60 (W per l/min per K)
         if (mk) {
             var k_water = CP_FLOW * 1000 / 60, mk_pct = 100 * mk.value / k_water;
-            scan_row({ value: mk_pct }, F.meter_k, "warn", "Heat meter consistency", fmt(mk_pct, 1) + unit("%"),
+            fleet_row(mk_pct, F.meter_k, "warn", "Heat meter consistency", fmt(mk_pct, 1) + unit("%"),
                 "Heat ÷ (flow rate × ΔT): " + fmt(mk.value, 1) + " against " + fmt(k_water, 1) + " for water (4150 ÷ 60)" +
                 (mk.details && mk.details.flowrate_units == "m³/h" ? ", m³/h converted" : "") + ". Near 100%: the feeds are the meter's own sensors; 94–96% suggests glycol", "%");
         }
-        if (pp) scan_row(pp, F.pump_only_power, "info", "Pump-only power", fmt(pp.value, 0) + unit("W"),
+        if (pp) fleet_row(pp.value, F.pump_only_power, "info", "Pump-only power", fmt(pp.value, 0) + unit("W"),
             "Pump running, compressor off (" + fmt(pp.samples * 10 / 3600, 0) + " h in the last year)", " W");
         if (!rows.length) return "";
         return section("Metering and data checks", "The figures above depend on these. Shaded: the middle 80% of systems", '<div class="hp-ms-checks">' + rows.join("") + '</div>');
     }
 
     // -- Card ------------------------------------------------------------------
-    var design = '<div class="hp-ms-grid">' + sizing() + flow() + outside() + flowrate() + emitters() + carnot() + '</div>';
-    var body = section("Design and efficiency", "What the monitoring data shows, against the system form where it has a figure", design) +
-        (function (v) { return section("Volumes", "From heating starts and hot water switch-overs in the last year", v ? '<div class="hp-ms-grid">' + v + '</div>' : ''); })(volumes()) +
+    var body = section("Design and efficiency", "What the monitoring data shows, against the system form where it has a figure",
+            '<div class="hp-ms-grid">' + sizing() + flow() + outside() + room() + emitters() + flowrate() + carnot() + volumes() + '</div>') +
         checks();
 
     var updated = 0;
@@ -667,9 +656,9 @@ function measurements_card_render() {
 }
 
 // Flow temperature map data: space heating (kWh) in bins of outside (x) and flow (y)
-// temperature, below FLOWMAP_MAX_OUTSIDE outside, and the fit (peaks and line), from the
-// nightly scan's flowT_map. Grids are [i][j], i from x0 in steps of xs, j from
-// y0 in steps of ys. Null until the PNG has decoded, or with no flowT_map
+// temperature, below FLOWMAP_MAX_OUTSIDE outside, and the peak flow temperature at
+// each 1 K of outside, from the nightly scan's flowT_map. The grid is [i][j], i from x0
+// in steps of xs, j from y0 in steps of ys. Null until the PNG has decoded, or with no flowT_map
 var FLOWMAP_MAX_OUTSIDE = 15;   // °C, as the measurement script's FLOWMAP_MAX_OUTSIDE
 var FLOWMAP_RIDGE_K = 5;        // K: the map shows flow this far either side of the lowest and highest peak dots
 var FLOWMAP_GAMMA = 2;          // colour = (heat / column max) ^ this: above 1 fades the weaker cells and leaves the peaks
@@ -680,7 +669,7 @@ function flowmap_build(mv) {
 }
 
 // From the nightly flowT_map: an 8 bit greyscale PNG of space heating rows,
-// highest flow first (older maps have hot water rows below: not read); a pixel v > 0 is
+// highest flow first; a pixel v > 0 is
 // exp((v - 1) / 254 × ln(max_wh)) Wh. Decoded once (asynchronously: returns
 // null until then, and draws the card again when done)
 function flowmap_from_png(fm) {
@@ -691,30 +680,23 @@ function flowmap_from_png(fm) {
     var dt = fm.details, img = new Image();
     img.onload = function () {
         var cv = document.createElement("canvas");
-        cv.width = dt.nx; cv.height = 2 * dt.ny;
+        cv.width = dt.nx; cv.height = dt.ny;
         var cx = cv.getContext("2d");
         cx.drawImage(img, 0, 0);
-        var px = cx.getImageData(0, 0, dt.nx, 2 * dt.ny).data;
-        // Columns below FLOWMAP_MAX_OUTSIDE (older maps go higher)
-        var nx = Math.max(1, Math.min(dt.nx, Math.round((FLOWMAP_MAX_OUTSIDE - dt.x0) / dt.x_step)));
-        function grid(half, max_wh) {
-            var g = [], ln = Math.log(Math.max(max_wh, 1.001));
-            for (var i = 0; i < nx; i++) {
-                var col = [];
-                for (var j = 0; j < dt.ny; j++) {
-                    var v = px[4 * ((half * dt.ny + dt.ny - 1 - j) * dt.nx + i)];
-                    col.push(v > 0 ? Math.exp((v - 1) / 254 * ln) / 1000 : 0);
-                }
-                g.push(col);
+        var px = cx.getImageData(0, 0, dt.nx, dt.ny).data;
+        var nx = dt.nx, space = [], ln = Math.log(Math.max(dt.max_wh, 1.001)), total = 0;
+        for (var i = 0; i < nx; i++) {
+            var col = [];
+            for (var j = 0; j < dt.ny; j++) {
+                var v = px[4 * ((dt.ny - 1 - j) * dt.nx + i)], kwh = v > 0 ? Math.exp((v - 1) / 254 * ln) / 1000 : 0;
+                col.push(kwh); total += kwh;
             }
-            return g;
+            space.push(col);
         }
-        // Peak flow temperature in each 1 K of outside temperature and the line through them, from the nightly fit
-        var f = dt.fit, fit = f && f.peaks && f.peaks.length ? { a: f.intercept, b: f.slope, within: f.within_2K,
-            peaks: f.peaks.map(function (p) { return { x: p[0], y: p[1] }; }),
-            x_lo: f.peaks[0][0] - 0.5, x_hi: f.peaks[f.peaks.length - 1][0] + 0.5 } : null;
+        // Peak flow temperature in each 1 K of outside temperature, from the nightly fit
+        var f = dt.fit, peaks = f && f.peaks && f.peaks.length ? f.peaks.map(function (p) { return { x: p[0], y: p[1] }; }) : null;
         var data = { x0: dt.x0, xs: dt.x_step, nx: nx, y0: dt.y0, ys: dt.y_step, ny: dt.ny,
-            space: grid(0, dt.max_wh.space), n: fm.samples, fit: fit };
+            space: space, total: total, n: fm.samples, peaks: peaks };
         window.hp_ms_png = { updated: fm.updated, data: data };
         measurements_card_render();
     };
@@ -801,11 +783,10 @@ function emitter_load() {
             // Level against the datasheet, from the same episodes
             var qnom = window.system_meta ? parseFloat(window.system_meta.hp_output) : NaN;
             var lv = qnom > 0 ? level_from_episodes(rows, qnom) : { message: "Needs the heat pump's output on the form" };
-            var eps = transform(rows), pts = [], below = 0;
+            var eps = transform(rows), pts = [];
             eps.forEach(function (ep) {
                 var kw = ratedKw(ep, EMITTER_PARAMS);
-                if (isNaN(kw)) { below++; return; }
-                pts.push({ kw: kw, kwh: ep.kwh });
+                if (!isNaN(kw)) pts.push({ kw: kw, kwh: ep.kwh });
             });
             if (pts.length < 20) return done({ message: eps.length ? "Too few usable episodes (" + pts.length + ")" : "The episodes need heat, return and room temperature" }, lv);
             var kwh = pts.reduce(function (a, q) { return a + q.kwh; }, 0);
@@ -816,8 +797,8 @@ function emitter_load() {
             done({ e: {
                 value: weightedMedian(pts), lower: weightedPercentile(pts, 0.1), upper: weightedPercentile(pts, 0.9),
                 samples: pts.length, unit: "kW",
-                details: { exponent: EMITTER_PARAMS.n, kwh: kwh, below_dT: below, x_max: x_max, curve: curve, bw: bw,
-                    peaks: pk.peaks.map(function (p) { return { kw: p.kw, share: p.kwh / kwh, sd: bw }; }) }
+                details: { exponent: EMITTER_PARAMS.n, x_max: x_max, curve: curve,
+                    peaks: pk.peaks.map(function (p) { return { kw: p.kw, share: p.kwh / kwh }; }) }
             } }, lv);
         },
         error: function () { done({ message: "Could not load the steady running episodes" }); }
@@ -881,14 +862,13 @@ function flowmap_draw() {
     j0 = Math.max(0, j0 - pj); j1 = Math.min(d.ny, j1 + pj);
     // Flow bin of a temperature
     function fj(t) { return Math.floor((t - d.y0) / d.ys); }
-    if (d.fit && d.fit.peaks.length) {
-        var pys = d.fit.peaks.map(function (p) { return p.y; });
+    if (d.peaks) {
+        var pys = d.peaks.map(function (p) { return p.y; });
         j0 = Math.max(j0, fj(Math.min.apply(null, pys) - FLOWMAP_RIDGE_K));
         j1 = Math.min(j1, fj(Math.max.apply(null, pys) + FLOWMAP_RIDGE_K) + 1);
     }
-    var msr = window.system_measurements || {}, inf = msr.flowT_design_inferred && msr.flowT_design_inferred.value !== null ? msr.flowT_design_inferred : null;
-    var inf_x = inf && inf.details ? inf.details.design_outsideT : null;
-    if (inf_x === null || inf_x === undefined) inf = null;
+    var inf = hp_sys.mv("flowT_design_inferred"), inf_x = inf && inf.details ? inf.details.design_outsideT : null;
+    if (!hp_sys.has(inf_x)) inf = null;
     if (inf) {
         var ii = Math.floor((inf_x - d.x0) / d.xs), ij = fj(inf.value);
         // It can be colder than any of the data (the design outside temperature):
@@ -953,10 +933,10 @@ function flowmap_draw() {
     var bg = getComputedStyle(document.body).backgroundColor || "rgb(255,255,255)";
 
     // Peak flow temperature in each 1 K of outside temperature
-    if (d.fit) {
+    if (d.peaks) {
         ctx.save(); ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
         ctx.fillStyle = ink;
-        d.fit.peaks.forEach(function (p) { ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), 2, 0, 2 * Math.PI); ctx.fill(); });
+        d.peaks.forEach(function (p) { ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), 2, 0, 2 * Math.PI); ctx.fill(); });
         ctx.restore();
     }
     // Inferred design flow temperature, unlabelled: hover for it
@@ -980,7 +960,7 @@ function flowmap_draw() {
     }
     canvas.onmousemove = function (e) {
         var r = canvas.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top, hit = null;
-        if (d.fit) d.fit.peaks.forEach(function (p) {
+        if (d.peaks) d.peaks.forEach(function (p) {
             var dist = Math.hypot(X(p.x) - px, Y(p.y) - py);
             if (dist <= 8 && (!hit || dist < hit.dist)) hit = { p: p, dist: dist };
         });
@@ -993,16 +973,15 @@ function flowmap_draw() {
         if (!hit) { tip.hidden = true; return; }
         if (hit.p.inferred) tip.innerHTML = 'Inferred design: <b>' + inf.value.toFixed(1) + '°C</b> at ' + inf_x + '°C outside';
         else {
-            var p = hit.p, band = 0, near = 0, all = 0;
+            var p = hit.p, band = 0, near = 0;
             for (var i = 0; i < d.nx; i++) for (var j = 0; j < d.ny; j++) {
                 var v = d.space[i][j];
-                all += v;
                 if (Math.abs(d.x0 + (i + 0.5) * d.xs - p.x) >= 0.5) continue;
                 band += v;
                 if (Math.abs(d.y0 + (j + 0.5) * d.ys - p.y) <= 0.5) near += v;
             }
             tip.innerHTML = (p.x - 0.5) + '–' + (p.x + 0.5) + '°C outside: mostly <b>' + p.y.toFixed(1) + '°C</b> flow<br>' +
-                Math.round(100 * near / band) + '% within ±0.5 K, ' + band.toFixed(0) + ' kWh (' + (100 * band / all).toFixed(0) + '% of the year)';
+                Math.round(100 * near / band) + '% within ±0.5 K, ' + band.toFixed(0) + ' kWh (' + (100 * band / d.total).toFixed(0) + '% of the year)';
         }
         tip.hidden = false;
         var left = px + 12, tw = tip.offsetWidth;
@@ -1060,7 +1039,8 @@ function hp_ms_info_close(except) {
     });
 })();
 
-// Pipe size buttons. One delegated handler, since the card's content is redrawn
+// Flow temperature map Explore, volume toggle and pipe size buttons. One delegated handler,
+// since the card's content is redrawn. Resize draws the map and chart again
 (function () {
     var el = document.getElementById("measurements-block");
     if (!el) return;
@@ -1071,6 +1051,12 @@ function hp_ms_info_close(except) {
             measurements_card_render();
             var m = document.querySelector("#measurements-block [data-ms-map-toggle]");
             if (m) m.closest(".hp-sys-feature").scrollIntoView({ block: "nearest" });
+            return;
+        }
+        var v = e.target.closest("[data-ms-vol]");
+        if (v) {
+            hp_ms_state.volume = v.getAttribute("data-ms-vol");
+            measurements_card_render();
             return;
         }
         var b = e.target.closest("[data-pipe]");

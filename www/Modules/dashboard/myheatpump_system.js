@@ -260,7 +260,7 @@ system_card_render();
             a.hasAttribute("data-outsidet") ? parseFloat(a.getAttribute("data-outsidet")) : null);
         else if (a.hasAttribute("data-heatkw") && typeof hp_open_measured_heat == "function") hp_open_measured_heat(start, end, parseFloat(a.getAttribute("data-heatkw")));
         else if (a.hasAttribute("data-dt") && typeof hp_open_measured_hydraulics == "function") hp_open_measured_hydraulics(start, end, parseFloat(a.getAttribute("data-dt")),
-            parseFloat(a.getAttribute("data-flowrate")), parseFloat(a.getAttribute("data-hkw")), a.getAttribute("data-weighting"));
+            parseFloat(a.getAttribute("data-flowrate")), parseFloat(a.getAttribute("data-hkw")));
         else hp_open_power(start, end);
         window.scrollTo(0, 0);
     });

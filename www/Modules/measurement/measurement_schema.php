@@ -42,6 +42,8 @@ $schema['measurement_day'] = array(
     'outsideT'            => array('type' => 'float', 'Null' => true, 'default' => null),     // daily mean, °C
     'roomT'               => array('type' => 'float', 'Null' => true, 'default' => null),     // daily mean, °C
     'outsideT_hourly'     => array('type' => 'text', 'Null' => true, 'default' => null),      // JSON, hourly means from midnight
+    'roomT_hourly'        => array('type' => 'text', 'Null' => true, 'default' => null),      // JSON, hourly means from midnight (null in an hour
+                                                                                             // with under half its data); null if no room feed
 
     // Space heating: running, not DHW, not cooling (as the dashboard's space heating stats)
     'space_s'             => array('type' => 'int(11)', 'Null' => true, 'default' => null),   // running seconds
@@ -67,7 +69,7 @@ $schema['measurement_day'] = array(
     'events'              => array('type' => 'mediumtext', 'Null' => true, 'default' => null),
 
     // Heat (Wh) from each 10 s sample binned by outside and flow temperature, gzipped JSON:
-    // {"ob": bins per K outside, "fb": bins per K flow, "s": {"outside bin,flow bin": Wh}, "w": {...}}
+    // {"ob": bins per K outside, "fb": bins per K flow, "s": {"outside bin,flow bin": Wh}}, space heating only
     // for space heating and hot water. Cleared after FLOWMAP_KEEP_DAYS
     'flowmap'             => array('type' => 'blob', 'Null' => true, 'default' => null)
 );

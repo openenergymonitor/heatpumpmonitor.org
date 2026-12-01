@@ -1,16 +1,14 @@
 // -------------------------------------------------------------------------------
 // HEAT DEMAND
-// Daily mean heat output against inside - outside temperature difference, drawn
-// in the Sizing tile of the Measurements card (myheatpump_measurements.js).
-// Simple view: every day of every year with the nightly fit (heat_loss_htc,
-// heat_loss_base_dT and heat_loss_design from
-// scripts/measurements/system_measurements.php), so it matches the Estimated
-// value on the sizing bar. Explore: the tile spans the card and adds the period,
-// heat, design and filter controls, fitted here with the same method.
+// Daily mean heat output against inside - outside temperature difference, in
+// the Sizing tile of the Measurements card (myheatpump_measurements.js). Closed:
+// a heading with the nightly estimate (heat_loss_design, from
+// scripts/measurements/system_measurements.php) and Explore. Explore: the tile
+// spans the card with the chart and the period, heat, design and filter
+// controls, fitted here with the nightly fit's method.
 // -------------------------------------------------------------------------------
 
 var heatdemand_colors = ["#4682b4", "#e8a33c", "#5bb35b", "#c0504d", "#8064a2", "#4bacc6"];
-var heatdemand_plot = null;
 // Numeric fields from the system form (system_meta): design heat loss (kW at the
 // design temperature), design outside temperature, badge output (kW) and the heat
 // pump database model for max output tests. Null when empty.
@@ -107,7 +105,8 @@ function robust_fit(pts) {
 
 // Heat demand fit. Days below the balance point (zero heat ΔT) are mostly water heating and standby,
 // which flatten the line. Fit, exclude days below the balance point, refit until it settles.
-// Returns { m, b, base, pts } where pts are the days at or above the balance point.
+// Returns { m, b, base, pts } where pts are the days at or above the balance point,
+// or null with no positive slope or a balance point below 0 K, as heatloss_fit.php.
 function heatdemand_fit(pts) {
     var fit = robust_fit(pts);
     if (!fit || fit.beta[1] <= 0) return null;
@@ -125,7 +124,9 @@ function heatdemand_fit(pts) {
         if (Math.abs(nb - base) < 0.1) break;
         base = nb;
     }
-    return { m: fit.beta[1], b: fit.beta[0], base: -fit.beta[0] / fit.beta[1], r2: fit.r2, pts: used };
+    base = -fit.beta[0] / fit.beta[1];
+    if (base < 0) return null;
+    return { m: fit.beta[1], b: fit.beta[0], base: base, r2: fit.r2, pts: used };
 }
 
 // 80% prediction interval half width at x for a single day, about the fitted line.
@@ -184,22 +185,11 @@ function heatdemand_default_outsideT() {
     return t && t.value !== null ? Math.round(t.value * 10) / 10 : -3;
 }
 
-// Settings in use: the Explore controls, or the nightly fit's rules in the simple view
+// The Explore controls, with the design outside temperature filled in on first use
 function heatdemand_settings() {
-    var s = heatdemand_state, d = heatdemand_data || {};
+    var s = heatdemand_state;
     if (s.outsideT === null) s.outsideT = heatdemand_default_outsideT();
-    if (s.open) return s;
-    return { period: "all", mode: "combined", outsideT: s.outsideT, roomT: HEATDEMAND_ROOM_T, fixed_room: !d.room,
-        min_dT: -Infinity, min_quality: 0, split: "none" };
-}
-
-// The nightly fit: { m (kW/K), b (kW), base (K), n, design (heat_loss_design) }, or null
-function heatdemand_nightly() {
-    var ms = window.system_measurements || {}, htc = ms.heat_loss_htc, base = ms.heat_loss_base_dT;
-    if (!htc || htc.value === null || !base || base.value === null) return null;
-    var m = htc.value / 1000, des = ms.heat_loss_design;
-    return { m: m, b: -m * base.value, base: base.value, n: htc.samples,
-        design: des && des.value !== null && des.details && des.details.design_dT !== undefined ? des : null };
+    return s;
 }
 
 // Days for the fit. Always as the measurement script: at least 18 h of data,
@@ -244,14 +234,11 @@ function heatdemand_fit_group(g, color, max_dT) {
     return { fit: fit, series: heatdemand_line([[fit.base, 0], [max_dT, fit.m * max_dT + fit.b]], color, 2) };
 }
 
-// The tool's part of the Sizing tile: chart, results and, in Explore, the
-// controls. Drawn into by heatdemand_draw once the card is on the page
+// The tool's part of the Sizing tile. Closed: the heading, the nightly
+// estimate at design and Explore. Open: the chart, results and controls,
+// drawn into by heatdemand_draw once the card is on the page
 function heatdemand_html() {
-    var esc = hp_sys.esc, d = heatdemand_data, s = heatdemand_state;
-    heatdemand_settings();
-    var ready = d && d.rows;
-    // Closed: the heading, the nightly estimate at design and Explore. Open: the
-    // chart, results and controls
+    var esc = hp_sys.esc, d = heatdemand_data, s = heatdemand_settings();
     var est = hp_sys.mv("heat_loss_design"), est_html = "";
     if (est) {
         var ed = est.details || {};
@@ -267,7 +254,7 @@ function heatdemand_html() {
     if (d.message) return '<div class="hp-hd">' + head + '<span class="hp-ms-fine">' + esc(d.message) + '</span></div>';
 
     var h = '<div class="hp-hd" id="hp-hd">' + head +
-        '<div id="hp-hd-plot" class="hp-hd-plot' + (s.open ? ' is-open' : '') + '" role="img" aria-label="Daily heat output against inside - outside temperature difference"></div>' +
+        '<div id="hp-hd-plot" class="hp-hd-plot" role="img" aria-label="Daily heat output against inside - outside temperature difference"></div>' +
         '<div id="hp-hd-design" class="hp-hd-design"></div><div id="hp-hd-result" class="hp-hd-result"></div>';
 
     function input(key, label, unit, step, title) {
@@ -318,7 +305,7 @@ function heatdemand_html() {
 function heatdemand_draw() {
     var el = document.getElementById("hp-hd-plot"), d = heatdemand_data;
     if (!el || el.offsetParent === null || !d || !d.rows) return;
-    var s = heatdemand_settings(), open = heatdemand_state.open;
+    var s = heatdemand_settings();
     var out_design = document.getElementById("hp-hd-design"), out_result = document.getElementById("hp-hd-result");
     var ink_rgb = (getComputedStyle(el).getPropertyValue("--bs-body-color-rgb") || "34,34,34").trim();
     var ink = "rgb(" + ink_rgb + ")", muted = "rgba(" + ink_rgb + ",0.65)", faint = "rgba(" + ink_rgb + ",0.25)";
@@ -327,7 +314,7 @@ function heatdemand_draw() {
     if (points.length < 3) {
         el.innerHTML = "";
         out_design.innerHTML = "";
-        out_result.innerHTML = "Not enough days with heat, outside and room temperature" + (open ? ". Try All years, a lower Min quality or Use as room T." : ".");
+        out_result.innerHTML = "Not enough days with heat, outside and room temperature. Try All years, a lower Min quality or Use as room T.";
         return;
     }
 
@@ -337,9 +324,7 @@ function heatdemand_draw() {
         (groups[key] = groups[key] || []).push(p);
     });
 
-    // Simple view: the nightly fit and its design point. Explore: fitted here
-    var nightly = open ? null : heatdemand_nightly();
-    var design_dT = nightly && nightly.design ? nightly.design.details.design_dT : s.roomT - s.outsideT;
+    var design_dT = s.roomT - s.outsideT;
     var dTs = points.map(function (p) { return p.dT; });
     var min_dT = Math.min(0, Math.floor(Math.min.apply(null, dTs)));
     var max_dT = Math.ceil(Math.max(isNaN(design_dT) ? 0 : design_dT, Math.max.apply(null, dTs)) + 2);
@@ -352,7 +337,7 @@ function heatdemand_draw() {
         series.push({
             label: keys.length > 1 ? key : "", color: color, days: g,
             data: g.map(function (p) { return [p.dT, p.kw]; }),
-            points: { show: true, radius: open ? 3 : 2, lineWidth: open ? 2 : 1, fill: true, fillColor: open ? color : "rgba(70,130,180,0.45)" }
+            points: { show: true, radius: 3, lineWidth: 2, fill: true, fillColor: color }
         });
         if (keys.length > 1) {
             var l = heatdemand_fit_group(g, color, max_dT);
@@ -363,49 +348,32 @@ function heatdemand_draw() {
         }
     });
 
-    var f = nightly, fit = null;
-    if (!f) {
-        fit = heatdemand_fit(points.map(function (p) { return [p.dT, p.kw]; }));
-        if (fit) f = { m: fit.m, b: fit.b, base: fit.base, n: fit.pts.length };
-    }
+    var fit = heatdemand_fit(points.map(function (p) { return [p.dT, p.kw]; }));
     out_design.innerHTML = "";
-    if (f) {
+    if (!fit) result.unshift("<b>No fit</b> for these " + points.length + " days: no rising line, or a balance point below 0 K");
+    else {
         // 80% prediction interval band, sampled as it widens away from the mean ΔT
-        if (fit) {
-            var upper = [], lower = [];
-            for (var i = 0; i <= 40; i++) {
-                var x = f.base + (max_dT - f.base) * i / 40, hw = heatdemand_pi(fit, x);
-                upper.push([x, f.m * x + f.b + hw]);
-                lower.push([x, Math.max(0, f.m * x + f.b - hw)]);
-            }
-            lines.push(heatdemand_line(upper, faint, 1), heatdemand_line(lower, faint, 1));
+        var upper = [], lower = [];
+        for (var i = 0; i <= 40; i++) {
+            var x = fit.base + (max_dT - fit.base) * i / 40, hw = heatdemand_pi(fit, x);
+            upper.push([x, fit.m * x + fit.b + hw]);
+            lower.push([x, Math.max(0, fit.m * x + fit.b - hw)]);
         }
-        lines.push(heatdemand_line([[f.base, 0], [max_dT, f.m * max_dT + f.b]], ink, 2));
+        lines.push(heatdemand_line(upper, faint, 1), heatdemand_line(lower, faint, 1));
+        lines.push(heatdemand_line([[fit.base, 0], [max_dT, fit.m * max_dT + fit.b]], ink, 2));
         var first = new Date(points[0].time), last = new Date(points[points.length - 1].time);
         var span = first.toLocaleDateString("en-GB", { month: "short", year: "numeric" }) + " to " + last.toLocaleDateString("en-GB", { month: "short", year: "numeric" });
-        result.unshift((keys.length > 1 ? "<b>All days: " : "<b>") + (f.m * 1000).toFixed(0) + " W/K</b>, balance point " + f.base.toFixed(1) + " K" +
-            (fit ? ", R² " + fit.r2.toFixed(2) + ", " + f.n + " of " + points.length + " days" : ", " + points.length + " days") + ", " + span +
-            (nightly ? " (nightly fit)" : ""));
+        result.unshift((keys.length > 1 ? "<b>All days: " : "<b>") + (fit.m * 1000).toFixed(0) + " W/K</b>, balance point " + fit.base.toFixed(1) + " K" +
+            ", R² " + fit.r2.toFixed(2) + ", " + fit.pts.length + " of " + points.length + " days, " + span);
 
-        // At the design ΔT: the nightly heat_loss_design, or the line here
-        var y = null, lo = null, hi = null, outside = s.outsideT, inside = s.roomT, source = "";
-        if (nightly && nightly.design) {
-            var nd = nightly.design;
-            y = nd.value; lo = nd.lower; hi = nd.upper;
-            outside = nd.details.design_outsideT; inside = outside + design_dT;
-            source = nd.details.design_outsideT_source == "measured" ? " (measured 99.6%)" : " (system form)";
-        } else if (fit && !isNaN(design_dT)) {
-            var pi = heatdemand_pi(fit, design_dT);
-            y = f.m * design_dT + f.b; lo = y - pi; hi = y + pi;
-        }
-        if (y !== null) {
-            if (lo !== null && hi !== null) {
-                max_kw = Math.max(max_kw, Math.ceil(hi + 0.5));
-                lines.push({ label: "", data: [[design_dT, Math.max(0, lo)], [design_dT, hi]], color: "#c0504d", lines: { show: true, lineWidth: 2 }, points: { show: false } });
-            }
-            lines.push({ label: open ? "Projected" : "Estimated", data: [[design_dT, y]], color: "#c0504d", points: { show: true, radius: 5, fill: true, fillColor: "#c0504d" } });
-            out_design.innerHTML = "<b>" + y.toFixed(2) + " kW</b>" + (hi !== null ? " ± " + ((hi - lo) / 2).toFixed(2) + " kW (80% PI)" : "") +
-                " at " + outside + " °C outside" + source + ", " + inside + " °C inside, ΔT " + design_dT.toFixed(1) + " K" +
+        // The line at the design ΔT, with its 80% prediction interval
+        if (!isNaN(design_dT)) {
+            var y = fit.m * design_dT + fit.b, pi = heatdemand_pi(fit, design_dT), lo = y - pi, hi = y + pi;
+            max_kw = Math.max(max_kw, Math.ceil(hi + 0.5));
+            lines.push({ label: "", data: [[design_dT, Math.max(0, lo)], [design_dT, hi]], color: "#c0504d", lines: { show: true, lineWidth: 2 }, points: { show: false } });
+            lines.push({ label: "Projected", data: [[design_dT, y]], color: "#c0504d", points: { show: true, radius: 5, fill: true, fillColor: "#c0504d" } });
+            out_design.innerHTML = "<b>" + y.toFixed(2) + " kW</b> ± " + pi.toFixed(2) + " kW (80% PI)" +
+                " at " + s.outsideT + " °C outside, " + s.roomT + " °C inside, ΔT " + design_dT.toFixed(1) + " K" +
                 (design_dT > Math.max.apply(null, dTs) ? ", beyond the coldest day" : "");
         }
     }
@@ -414,12 +382,12 @@ function heatdemand_draw() {
     if (system_form.heat_loss > 0) {
         max_kw = Math.max(max_kw, Math.ceil(system_form.heat_loss + 0.5));
         lines.push({ label: "Design heat loss", data: [[min_dT, system_form.heat_loss], [max_dT, system_form.heat_loss]], color: "#7b5ea7", lines: { show: true, lineWidth: 2, dashes: [6, 4] }, points: { show: false } });
-        if (open) result.push("<b>Design heat loss:</b> " + system_form.heat_loss + " kW" + (system_form.design_temp != null ? " at " + system_form.design_temp + " °C outside" : "") + " (system form)");
+        result.push("<b>Design heat loss:</b> " + system_form.heat_loss + " kW" + (system_form.design_temp != null ? " at " + system_form.design_temp + " °C outside" : "") + " (system form)");
     }
 
     // Design outside temperature measured from this system's hourly outside temperature
     var mdot = (window.system_measurements || {}).design_outsideT_996;
-    if (open && mdot && mdot.value !== null) {
+    if (mdot && mdot.value !== null) {
         var mdot_v = Math.round(mdot.value * 10) / 10;
         result.push("<b>Measured design outside:</b> " + mdot_v + " °C, equalled or exceeded for 99.6% of hours" +
             (mdot_v == s.outsideT ? " (in use)" : ' <a href="#" data-hd-use="' + mdot_v + '">use</a>'));
@@ -435,13 +403,13 @@ function heatdemand_draw() {
         } else {
             lines.push({ label: "Max output test", data: [[min_dT, mc.mean], [max_dT, mc.mean]], color: "#cc8888", lines: { show: true, lineWidth: 2 }, points: { show: false } });
         }
-        if (open) result.push("<b>Max output test:</b> " + (mc.count == 1 ? mc.mean.toFixed(1) + " kW (1 test)" :
+        result.push("<b>Max output test:</b> " + (mc.count == 1 ? mc.mean.toFixed(1) + " kW (1 test)" :
             mc.mean.toFixed(1) + " kW mean, " + mc.min.toFixed(1) + " - " + mc.max.toFixed(1) + " kW range (" + mc.count + " tests)") +
             ' <a href="' + path + "heatpump/view?id=" + system_form.heatpump_model_id + '" target="_blank" rel="noopener">heat pump database</a>');
     } else if (system_form.hp_output > 0) {
         max_kw = Math.max(max_kw, Math.ceil(system_form.hp_output + 0.5));
         lines.push({ label: "Heat pump capacity", data: [[min_dT, system_form.hp_output], [max_dT, system_form.hp_output]], color: ink, lines: { show: true, lineWidth: 2 }, points: { show: false } });
-        if (open) result.push("<b>Heat pump capacity:</b> " + system_form.hp_output + " kW (badge, system form)");
+        result.push("<b>Heat pump capacity:</b> " + system_form.hp_output + " kW (badge, system form)");
     }
 
     out_result.innerHTML = result.join("<br>");
@@ -453,7 +421,7 @@ function heatdemand_draw() {
         grid: { show: true, color: faint, borderWidth: 0, hoverable: true, clickable: true },
         legend: { show: true, position: "nw" }
     };
-    heatdemand_plot = Flot.plot(el, series.concat(lines), options);
+    Flot.plot(el, series.concat(lines), options);
 
     // The plot element is new each time the card is drawn
     if (!el.hd_bound) {

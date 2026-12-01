@@ -6,7 +6,8 @@
 // demand tool (www/Modules/dashboard/myheatpump_heatdemand.js) uses the same method on the
 // days in its window; keep the two in step when either changes.
 
-// Ordinary least squares over points [[x,y],...] with x >= min_x
+// Ordinary least squares over points [[x,y],...] with x >= min_x. Null with
+// fewer than 2 points or all at the same x
 function calculateLineOfBestFit($points, $min_x) {
     $xSum = 0; $ySum = 0; $xySum = 0; $xxSum = 0; $n = 0;
     foreach ($points as $p) {
@@ -16,20 +17,23 @@ function calculateLineOfBestFit($points, $min_x) {
             $n++;
         }
     }
-    if ($n < 2) return array('m' => 0, 'b' => 0);
+    if ($n < 2) return null;
     $denom = ($n * $xxSum - $xSum * $xSum);
-    $m = $denom != 0 ? ($n * $xySum - $xSum * $ySum) / $denom : 0;
+    if ($denom == 0) return null;
+    $m = ($n * $xySum - $xSum * $ySum) / $denom;
     $b = ($ySum - $m * $xSum) / $n;
     return array('m' => $m, 'b' => $b);
 }
 
-// OLS with iterative outlier trimming (drop residuals > k*s, refit)
+// OLS with iterative outlier trimming (drop residuals > k*s, refit). Null
+// with fewer than 3 points
 function calculateRobustFit($points, $min_x, $k, $maxIter) {
     $pts = array();
     foreach ($points as $p) if ($p[0] >= $min_x) $pts[] = $p;
-    if (count($pts) < 3) return calculateLineOfBestFit($points, $min_x);
+    if (count($pts) < 3) return null;
 
     $fit = calculateLineOfBestFit($pts, -INF);
+    if (!$fit) return null;
     for ($iter = 0; $iter < $maxIter; $iter++) {
         $sse = 0;
         foreach ($pts as $p) { $r = $p[1] - ($fit['m'] * $p[0] + $fit['b']); $sse += $r * $r; }
@@ -39,34 +43,33 @@ function calculateRobustFit($points, $min_x, $k, $maxIter) {
         $kept = array();
         foreach ($pts as $p) if (abs($p[1] - ($fit['m'] * $p[0] + $fit['b'])) <= $thresh) $kept[] = $p;
         if (count($kept) === count($pts) || count($kept) < 3) break;
-        $pts = $kept;
-        $fit = calculateLineOfBestFit($pts, -INF);
+        $f = calculateLineOfBestFit($kept, -INF);
+        if (!$f) break;
+        $pts = $kept; $fit = $f;
     }
     return $fit;
 }
 
 // Heat demand fit with iterated exclusion of the low-ΔT DHW/standby floor.
-// Returns array('m'=>, 'b'=>, 'base_DT'=>).
+// Returns array('m'=>, 'b'=>, 'base_DT'=>), or null when the fit has no
+// positive slope. A refit that fails stops the iteration at the last good fit,
+// as the dashboard's heatdemand_fit
 function calculateHeatDemandFit($dataPoints, $min_x) {
     $fit = calculateRobustFit($dataPoints, $min_x, 2.5, 3);
-    $base = $fit['m'] != 0 ? (0 - $fit['b']) / $fit['m'] : $min_x;
+    if (!$fit || !($fit['m'] > 0)) return null;
+    $base = -$fit['b'] / $fit['m'];
 
     for ($it = 0; $it < 6; $it++) {
         if ($base <= $min_x) break; // nothing below the filter to exclude
         $f = calculateRobustFit($dataPoints, $base, 2.5, 3);
-        $nb = $f['m'] != 0 ? (0 - $f['b']) / $f['m'] : $base;
+        if (!$f || !($f['m'] > 0)) break;
         $fit = $f;
+        $nb = -$fit['b'] / $fit['m'];
         if (abs($nb - $base) < 0.1) { $base = $nb; break; }
         $base = $nb;
     }
 
     return array('m' => $fit['m'], 'b' => $fit['b'], 'base_DT' => $base);
-}
-
-function calculateSlopeWithZeroIntercept($points) {
-    $xySum = 0; $xxSum = 0;
-    foreach ($points as $p) { $xxSum += $p[0] * $p[0]; $xySum += $p[0] * $p[1]; }
-    return $xxSum != 0 ? $xySum / $xxSum : 0;
 }
 
 // Prediction-interval stats about y = m*x + b over points with x >= minx

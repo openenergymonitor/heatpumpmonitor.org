@@ -286,7 +286,6 @@
 .hp-sys-period, .hp-sys-feature-note .hp-sys-period b, .hp-sys-period .hp-sys-badge { color: var(--bs-link-color); text-decoration: none; }
 .hp-sys-period:hover, .hp-sys-period:hover b { text-decoration: underline; }
 .hp-sys-period .hp-sys-badge { cursor: pointer; background: rgba(var(--bs-link-color-rgb), 0.08); }
-/* Flow temperature measured value: links to the flow temperature chart */
 
 /* -- Measurements card (concept) ----------------------------------------------- */
 
@@ -318,7 +317,6 @@
 @container app (max-width: 767.98px) { .hp-ms-grid { grid-template-columns: minmax(0, 1fr); } }
 .hp-ms-grid .hp-sys-feature .hp-sys-fact { font-size: 13px; }
 
-
 /* Scale bar variants */
 .hp-sys-scale.is-outside { background: linear-gradient(90deg, rgba(58,134,192,0.5), rgba(58,134,192,0.08)); }
 .hp-sys-scale-dot.is-outside { background: #3a86c0; }
@@ -344,13 +342,9 @@
   color: var(--bs-secondary-color);
 }
 
-/* Volumes: the heating system and primary loop side by side in one card */
-.hp-ms-vol { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
-.hp-ms-vol-part + .hp-ms-vol-part { border-left: 1px solid var(--border); padding-left: 28px; margin-left: -1px; }
-@container app (max-width: 767.98px) {
-  .hp-ms-vol { grid-template-columns: minmax(0, 1fr); }
-  .hp-ms-vol-part + .hp-ms-vol-part { border-left: 0; padding-left: 0; margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--border); }
-}
+/* Volume tile: heating system or primary loop */
+.hp-ms-vol-toggle { margin-top: 6px; }
+.hp-ms-vol-toggle .btn { padding: 1px 8px; font-size: 12px; }
 .hp-sys-scale.is-vol { margin-top: 18px; }
 .hp-ms-event {
   position: absolute; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%;
@@ -384,16 +378,11 @@
 .hp-ms-map-block { margin-top: 14px; }
 .hp-ms-map-block .hp-hd-head { margin-top: 0; margin-bottom: 8px; }
 
-/* Heat demand tool in the Sizing tile: compact chart, Explore spans the card */
+/* Heat demand tool in the Sizing tile: Explore spans the card */
 .hp-ms-grid > .is-wide { grid-column: 1 / -1; }
 .hp-hd-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .hp-hd-head .app-segmented .btn { padding: 1px 8px; font-size: 12px; letter-spacing: 0; text-transform: none; font-weight: normal; }
-.hp-hd-plot { position: relative; width: 100%; height: 230px; margin-top: 6px; }
-.hp-hd-plot.is-open { height: 380px; }
-/* Simple view: the chart takes the height left in the row, set by the tile beside it */
-.hp-sys-feature.has-hd:not(.is-wide), .has-hd:not(.is-wide) .hp-hd { display: flex; flex-direction: column; }
-.has-hd:not(.is-wide) .hp-hd { flex: 1 1 auto; }
-.has-hd:not(.is-wide) .hp-hd-plot { flex: 1 1 230px; height: auto; min-height: 230px; }
+.hp-hd-plot { position: relative; width: 100%; height: 380px; margin-top: 6px; }
 .hp-hd-design { margin-top: 6px; font-size: 13px; }
 .hp-hd-result { font-size: 12px; color: var(--bs-secondary-color); }
 .hp-hd-result b { color: var(--bs-body-color); }
@@ -414,8 +403,6 @@
   position: absolute; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%;
   background: var(--bs-body-color); border: 2px solid var(--bs-tertiary-bg);
 }
-.hp-ms-range-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 4px 0 6px; }
-.hp-ms-range-row .hp-ms-range { margin-top: 0; }
 
 /* Data checks: status icon, label and note, value */
 .hp-ms-checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
@@ -429,23 +416,22 @@
 .hp-ms-check-note { font-size: 12px; color: var(--bs-secondary-color); }
 .hp-ms-check-value { display: flex; flex-direction: column; align-items: flex-end; font-size: 13px; font-weight: 600; white-space: nowrap; }
 
+/* Room temperature tile: the typical range while heating, its median */
+.hp-sys-scale.is-room { background: rgba(var(--bs-body-color-rgb), 0.08); }
+.hp-sys-scale-dot.is-room { background: #b8890c; }
+.hp-ms-typical { position: absolute; top: 0; bottom: 0; border-radius: 5px; background: rgba(184,137,12,0.28); }
+.hp-ms-typical-mid { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: rgba(184,137,12,0.9); }
+
 /* Flow rate and ΔT tile */
 .hp-sys-scale.is-flowrate { background: rgba(var(--bs-body-color-rgb), 0.08); }
 .hp-sys-scale-dot.is-flowrate { background: #3a86c0; }
 .hp-ms-rated { position: absolute; top: 0; bottom: 0; border-radius: 5px; background: rgba(58,134,192,0.28); }
 
-/* Full width tile with its chart beside the notes */
-
-/* Efficiency: % of Carnot rows, level bar */
+/* % of Carnot tile: against the ideal and the datasheet */
 .hp-ms-eff-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 7px 0; border-top: 1px solid var(--border); }
 .hp-ms-eff-row:first-of-type, .hp-sys-feature-head + .hp-ms-eff-row { border-top: 0; }
 .hp-ms-range-mid { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: rgba(var(--bs-body-color-rgb), 0.55); }
-.hp-sys-scale-dot.is-cop { background: var(--ec-primary-darker); }
-.hp-sys-scale-peak.is-mid { background: rgba(var(--bs-body-color-rgb), 0.55); }
 @container app (max-width: 575.98px) { .hp-sys-feature-head { flex-wrap: wrap; } }
 
-/* Tiles and sections showing example values: greyed until wired up to real data */
-.hp-sys-feature.is-preview, .hp-ms-section.is-preview, .hp-ms-check.is-preview, .hp-ms-eff-row.is-preview { filter: grayscale(1); opacity: 0.55; transition: opacity 0.15s; }
-.hp-sys-feature.is-preview:hover, .hp-ms-section.is-preview:hover, .hp-ms-check.is-preview:hover, .hp-ms-eff-row.is-preview:hover { opacity: 0.85; }
-/* A concept row inside a real tile */
+/* A row showing an example value until its measurement is built */
 .hp-ms-fact-concept { filter: grayscale(1); opacity: 0.55; }
