@@ -317,19 +317,36 @@
 @container app (max-width: 767.98px) { .hp-ms-grid { grid-template-columns: minmax(0, 1fr); } }
 .hp-ms-grid .hp-sys-feature .hp-sys-fact { font-size: 13px; }
 
-/* Heat loss figures under the tiles */
-.hp-ms-stats { display: flex; flex-wrap: wrap; gap: 8px 28px; padding: 12px 4px 0; }
-.hp-ms-stat-value { font-size: 17px; font-weight: bold; }
 
 /* Scale bar variants */
 .hp-sys-scale.is-outside { background: linear-gradient(90deg, rgba(58,134,192,0.5), rgba(58,134,192,0.08)); }
 .hp-sys-scale-dot.is-outside { background: #3a86c0; }
 .hp-sys-scale-peak.is-outside { background: #3a86c0; opacity: 0.6; }
 .hp-sys-scale-peak.is-cold { background: #1d4f7a; }
-.hp-sys-scale.is-events { height: 6px; margin: 14px 0 26px; }
+/* (i) buttons beside labels, their text in a popover */
+.hp-ms-info {
+  display: inline-flex; align-items: center; justify-content: center; vertical-align: -1px;
+  margin-left: 5px; padding: 0; width: 18px; height: 18px; border: 0; border-radius: 50%; background: none;
+  font-size: 12px; line-height: 1; color: var(--bs-secondary-color); cursor: help;
+  text-transform: none; letter-spacing: 0;
+}
+.hp-ms-info:hover, .hp-ms-info.is-open { color: var(--bs-body-color); }
+.hp-ms-info:focus-visible { outline: 2px solid var(--ec-primary-darker, #3a86c0); outline-offset: 1px; }
+/* A bigger tap target on touch screens */
+@media (hover: none) { .hp-ms-info { width: 28px; height: 28px; margin: -5px -5px -5px 0; font-size: 14px; } }
+.hp-ms-popover { --bs-popover-max-width: 300px; --bs-popover-font-size: 12px; --bs-popover-body-padding-y: 8px; --bs-popover-body-padding-x: 10px; }
+
+/* Volumes: the heating system and primary loop side by side in one card */
+.hp-ms-vol { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
+.hp-ms-vol-part + .hp-ms-vol-part { border-left: 1px solid var(--border); padding-left: 28px; margin-left: -1px; }
+@container app (max-width: 767.98px) {
+  .hp-ms-vol { grid-template-columns: minmax(0, 1fr); }
+  .hp-ms-vol-part + .hp-ms-vol-part { border-left: 0; padding-left: 0; margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--border); }
+}
+.hp-sys-scale.is-vol { margin-top: 18px; }
 .hp-ms-event {
-  position: absolute; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%;
-  background: #c9362f; opacity: 0.55; border: 1px solid var(--bs-tertiary-bg);
+  position: absolute; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%;
+  background: #c9362f; opacity: 0.35;
 }
 
 /* Distribution curve with markers (emitter capacity) */
@@ -414,13 +431,20 @@
 /* Efficiency: % of Carnot rows, level bar */
 .hp-ms-eff-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 7px 0; border-top: 1px solid var(--border); }
 .hp-ms-eff-row:first-of-type { border-top: 0; }
+/* % of Carnot spans the card: its rows in two columns, one on a phone */
+.hp-ms-eff-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
+.hp-ms-eff-rows > .hp-ms-eff-row:nth-child(2) { border-top: 0; }
+@container app (max-width: 767.98px) {
+  .hp-ms-eff-rows { grid-template-columns: minmax(0, 1fr); }
+  .hp-ms-eff-rows > .hp-ms-eff-row:nth-child(2) { border-top: 1px solid var(--border); }
+}
 .hp-ms-range-mid { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: rgba(var(--bs-body-color-rgb), 0.55); }
 .hp-sys-scale-dot.is-cop { background: var(--ec-primary-darker); }
 .hp-sys-scale-peak.is-mid { background: rgba(var(--bs-body-color-rgb), 0.55); }
 @container app (max-width: 575.98px) { .hp-sys-feature-head { flex-wrap: wrap; } }
 
 /* Tiles and sections showing example values: greyed until wired up to real data */
-.hp-sys-feature.is-preview, .hp-ms-section.is-preview, .hp-ms-check.is-preview { filter: grayscale(1); opacity: 0.55; transition: opacity 0.15s; }
-.hp-sys-feature.is-preview:hover, .hp-ms-section.is-preview:hover, .hp-ms-check.is-preview:hover { opacity: 0.85; }
+.hp-sys-feature.is-preview, .hp-ms-section.is-preview, .hp-ms-check.is-preview, .hp-ms-eff-row.is-preview { filter: grayscale(1); opacity: 0.55; transition: opacity 0.15s; }
+.hp-sys-feature.is-preview:hover, .hp-ms-section.is-preview:hover, .hp-ms-check.is-preview:hover, .hp-ms-eff-row.is-preview:hover { opacity: 0.85; }
 /* A concept row inside a real tile */
 .hp-ms-fact-concept { filter: grayscale(1); opacity: 0.55; }
