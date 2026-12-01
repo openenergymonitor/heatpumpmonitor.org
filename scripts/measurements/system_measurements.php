@@ -27,10 +27,11 @@
 //        boost or recovery on a mild day rather than a cold one.
 //    design_outsideT_996, design_outsideT_990
 //        Hourly outside temperature equalled or exceeded for 99.6% / 99.0% of
-//        hours, over complete 365 day blocks counted back from the latest data.
+//        hours, over complete 365 day blocks counted back from the latest data;
+//        details.coldest_hour is the coldest hour of those same blocks.
 //    coldest_day
-//        Coldest day of the last year from the daily stats, as the old
-//        scripts/coldest_day.php, which also keeps the system_meta coldest day
+//        Coldest day of the latest year of data from the daily stats, as the old
+//        scripts/coldest_day.php (which counted back from today), which also keeps the system_meta coldest day
 //        fields up to date for the pages that read them.
 //    flowT_coldest_days, flowT_peak_4h
 //        Space heating flow temperature on the 3 coldest days of the last 365
@@ -141,7 +142,7 @@ $system_stats = new SystemStats($mysqli, $system);
 require "$dir/../feed_scan/phpfina_reader.php";
 require "$dir/heatloss_fit.php";
 
-const VERSION = 19;                  // 2: flowT_typical_design details.points, 3: no hot water flag fits the colder days,
+const VERSION = 19;                  // 2-3: flow temperature fits (since removed),
                                      // 4: flowT_coldest_days replaces the flow temperature fits, 5: 3 coldest days rather than 5,
                                      // 6: flowT_coldest_days is the highest of the days, not the median,
                                      // 7: no settling time after DHW, days ranked by space heating outside temperature,
@@ -162,6 +163,8 @@ const VERSION = 19;                  // 2: flowT_typical_design details.points, 
                                      //     heat loss details design_roomT and roomT_mean in place of room_temperature,
                                      //     system_volume details room feed/mixed/assumed with day counts;
                                      //     roomT_coldest_days, roomT_peak_4h, roomT_low_4h, roomT_heating;
+                                     //     coldest_hour from the complete years only; coldest_day from the latest data, not today;
+                                     //     measurement_day.space_s dropped;
                                      //     measurement_day.roomT_hourly, days of the latest year scanned again for it
 const PHPFINA_DIR = "/var/opt/emoncms/phpfina/";
 const TIMEZONE = "Europe/London";
@@ -179,6 +182,9 @@ const FLOW_MIN_SPACE_KWH = 2;        // space heating per day for a flow tempera
 const MIN_FIT_DAYS = 10;
 const ROOM_T = 20;                   // design room temperature, and assumed room temperature with no feed
 const PI_Z = 1.2816;                 // 80% two sided
+// Daily stats fields read by the heat loss fit, the coldest days' ΔT and flow rate, and the room temperatures
+const DAILY_FIELDS = "timestamp,combined_heat_mean,combined_roomT_mean,combined_outsideT_mean,weighted_flowT,running_returnT_mean," .
+    "combined_data_length,cooling_heat_kwh,weighted_flowT_minus_returnT,weighted_heat,weighted_kwh_heat,quality_roomT,space_heat_kwh";
 const ROOM_MIN_QUALITY = 95;          // % of a day with room temperature data for its room temperature to count
 const ROOM_MIN_DAYS = 30;            // heating days with room data for roomT_heating
 const COLDEST_DAYS = 3;              // days for the flow temperature on the coldest days
@@ -261,13 +267,13 @@ foreach ($system->list_admin() as $row) {
     $meta = $mysqli->query("SELECT design_temp FROM system_meta WHERE id=$systemid")->fetch_object();
     $m = derive($system_stats, $systemid, $days, $meta);
 
-    // Coldest day of the last year (was scripts/coldest_day.php)
+    // Coldest day of the latest year of data (was scripts/coldest_day.php)
     $cd = coldest_day($emoncms_mysqli, (int) $row->app_id);
     if ($cd['day']) {
         $d = $cd['day'];
         $space = isset($days[$d->timestamp]) ? $days[$d->timestamp]['space_flowT'] : null;
         $m['coldest_day'] = measurement((float) $d->weighted_outsideT, "°C", null, null, null, (int) $d->timestamp, (int) $d->timestamp + 86400,
-            array('method' => "Coldest day of the last year by outside temperature weighted by heat output, from the daily stats",
+            array('method' => "Coldest day of the latest year of data by outside temperature weighted by heat output, from the daily stats",
                 'roomT' => r(is_numeric($d->running_roomT_mean) ? (float) $d->running_roomT_mean : null, 1),
                 'flowT' => r(is_numeric($d->weighted_flowT) ? (float) $d->weighted_flowT : null, 1),
                 'space_flowT' => r($space, 1),
@@ -371,7 +377,7 @@ function scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz)
         }
 
         $heat_sum = 0; $heat_n = 0; $out_sum = 0; $out_n = 0; $room_sum = 0; $room_n = 0;
-        $sp_hf = 0; $sp_h = 0; $sp_n = 0; $sp_ho = 0; $sp_hoh = 0;
+        $sp_hf = 0; $sp_h = 0; $sp_ho = 0; $sp_hoh = 0;
         $hour_sum = array(); $hour_n = array(); $rhour_sum = array(); $rhour_n = array();
         $bin = null;
         $heat_a = $d["heat"]; $elec_a = $d["elec"];
@@ -429,7 +435,7 @@ function scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz)
             if ($flow_a !== null && $elec == $elec && $elec >= $starting_power && !$dhw && !$cool && $heat == $heat) {
                 $f = $flow_a[$j];
                 if ($f == $f) {
-                    $sp_n++; $bin[5]++;
+                    $bin[5]++;
                     if ($heat > 0) {
                         $sp_hf += $heat * $f; $sp_h += $heat;
                         $bin[3] += $heat * $f; $bin[4] += $heat;
@@ -443,7 +449,7 @@ function scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz)
                 $f = $flow_a[$j]; $o = $out_a[$j];
                 if ($f == $f && $o == $o) {
                     $x = (int) floor($o * FLOWMAP_OUTSIDE_BINS); $y = (int) floor($f * FLOWMAP_FLOW_BINS);
-                    if (flowmap_in_range($x, $y, FLOWMAP_OUTSIDE_BINS, FLOWMAP_FLOW_BINS))
+                    if (flowmap_in_range($x, $y))
                         $fm["$x,$y"] = (isset($fm["$x,$y"]) ? $fm["$x,$y"] : 0) + $heat * 10 / 3600;   // W x 10 s -> Wh
                 }
             }
@@ -483,7 +489,6 @@ function scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz)
             'roomT' => $room_n ? $room_sum / $room_n : null,
             'outsideT_hourly' => $out_n ? $hourly : null,
             'roomT_hourly' => $room_a !== null ? $room_hourly : null,
-            'space_s' => $sp_n * 10,
             'space_kwh' => $sp_h * 10 / 3600000,
             'space_flowT' => $sp_h > 0 ? $sp_hf / $sp_h : null,
             'space_outsideT' => $sp_hoh > 0 ? $sp_ho / $sp_hoh : null,
@@ -512,11 +517,12 @@ function flowmap_current($fm)
     return is_array($fm) && isset($fm['ob']) && $fm['ob'] == FLOWMAP_OUTSIDE_BINS && $fm['fb'] == FLOWMAP_FLOW_BINS;
 }
 
-// Whether the bin at ($x, $y), with $ob and $fb bins per K, is within the flow
+// Whether the bin at ($x, $y), at FLOWMAP_*_BINS per K, is within the flow
 // map's ranges: outside from FLOWMAP_MIN_OUTSIDE up to (not including)
 // FLOWMAP_MAX_OUTSIDE, flow from FLOWMAP_MIN_FLOW up to FLOWMAP_MAX_FLOW
-function flowmap_in_range($x, $y, $ob, $fb)
+function flowmap_in_range($x, $y)
 {
+    $ob = FLOWMAP_OUTSIDE_BINS; $fb = FLOWMAP_FLOW_BINS;
     return $x >= FLOWMAP_MIN_OUTSIDE * $ob && $x < FLOWMAP_MAX_OUTSIDE * $ob && $y >= FLOWMAP_MIN_FLOW * $fb && $y < FLOWMAP_MAX_FLOW * $fb;
 }
 
@@ -743,7 +749,8 @@ function derive($system_stats, $systemid, $days, $meta)
     $design_dot_source = $form_dot !== null ? "form" : "measured";
 
     // Heat loss: the heat demand explorer's fit on the daily stats
-    $hl = heat_loss_fit($system_stats, $systemid);
+    $daily = load_daily($system_stats, $systemid);
+    $hl = heat_loss_fit($daily);
     if ($hl) {
         // Days fitted at their measured room temperature (room "feed", with its
         // mean) or all at ROOM_T ("assumed"); the design point is read off at
@@ -854,7 +861,7 @@ function derive($system_stats, $systemid, $days, $meta)
 
     // Flow - return ΔT and implied flow rate on the same days, heat-weighted
     if ($cold) {
-        $hyd = coldest_days_hydraulics($system_stats, $systemid, $cold['days'], $days);
+        $hyd = coldest_days_hydraulics($daily, $cold['days'], $days);
         if ($hyd) {
             $dTs = array_column($hyd['days'], 'dT');
             $frs = array_column($hyd['days'], 'flowrate');
@@ -868,7 +875,7 @@ function derive($system_stats, $systemid, $days, $meta)
     }
 
     // Room temperature on the coldest days, and typical while heating
-    foreach (room_measurements($system_stats, $systemid, $days, $cold) as $name => $x) $m[$name] = $x;
+    foreach (room_measurements($daily, $days, $cold) as $name => $x) $m[$name] = $x;
 
     // Primary loop and heating system volumes, and the heat meter checks, from the latest year's events
     foreach (volume_measurements($days) as $name => $x) $m[$name] = $x;
@@ -879,20 +886,18 @@ function derive($system_stats, $systemid, $days, $meta)
 
 // roomT_coldest_days and roomT_heating from the daily stats of the latest
 // year: days with ROOM_MIN_QUALITY % or more room data only
-function room_measurements($system_stats, $systemid, $days, $cold)
+function room_measurements($daily, $days, $cold)
 {
     $m = array();
     if (!count($days)) return $m;
     $last = max(array_keys($days));
     $from = $last - FLOW_DAYS * 86400 + 86400;
-    $csv = $system_stats->get_daily($systemid, $from, $last + 86400, "timestamp,combined_roomT_mean,quality_roomT,space_heat_kwh");
-    if ($csv === false || !is_string($csv)) return $m;
     $room = array(); $heat = array();
-    foreach (array_slice(explode("\n", trim($csv)), 1) as $line) {
-        $p = explode(",", $line);
-        if (count($p) < 4 || !is_numeric($p[1]) || !is_numeric($p[2]) || $p[2] < ROOM_MIN_QUALITY || $p[1] <= 0) continue;
-        $room[(int) $p[0]] = (float) $p[1];
-        $heat[(int) $p[0]] = is_numeric($p[3]) ? (float) $p[3] : 0;
+    foreach ($daily as $ts => $p) {
+        if ($ts < $from || $ts >= $last + 86400) continue;
+        if (!is_numeric($p['combined_roomT_mean']) || !is_numeric($p['quality_roomT']) || $p['quality_roomT'] < ROOM_MIN_QUALITY || $p['combined_roomT_mean'] <= 0) continue;
+        $room[$ts] = (float) $p['combined_roomT_mean'];
+        $heat[$ts] = is_numeric($p['space_heat_kwh']) ? (float) $p['space_heat_kwh'] : 0;
     }
 
     // The coldest days: their mean, lowest and highest, and each day's highest
@@ -1068,18 +1073,15 @@ function quantile_of($rows, $col, $p)
 // weighted_heat, both Σ heat × x / Σ heat. With a steady flow rate, heat = cp ×
 // flow × ΔT, so the flow rate follows. Days without them, or with a ΔT under
 // 0.5 K, are left out
-function coldest_days_hydraulics($system_stats, $systemid, $cold_days, $days)
+function coldest_days_hydraulics($daily, $cold_days, $days)
 {
-    $csv = $system_stats->get_daily($systemid, min($cold_days), max($cold_days) + 86400,
-        "timestamp,weighted_flowT_minus_returnT,weighted_heat,weighted_kwh_heat");
-    if ($csv === false || !is_string($csv)) return null;
     $list = array(); $w = 0; $wdT = 0; $wfr = 0; $wh = 0;
-    foreach (array_slice(explode("\n", trim($csv)), 1) as $line) {
-        $p = explode(",", $line);
-        if (count($p) < 4 || !in_array((int) $p[0], $cold_days)) continue;
-        if (!(is_numeric($p[1]) && is_numeric($p[2]) && is_numeric($p[3]) && $p[1] >= 0.5 && $p[2] > 0 && $p[3] > 0)) continue;
-        $ts = (int) $p[0];
-        $dT = (float) $p[1]; $heat = (float) $p[2]; $kwh = (float) $p[3];
+    sort($cold_days);      // by date
+    foreach ($cold_days as $ts) {
+        if (!isset($daily[$ts])) continue;
+        $dT = $daily[$ts]['weighted_flowT_minus_returnT']; $heat = $daily[$ts]['weighted_heat']; $kwh = $daily[$ts]['weighted_kwh_heat'];
+        if (!(is_numeric($dT) && is_numeric($heat) && is_numeric($kwh) && $dT >= 0.5 && $heat > 0 && $kwh > 0)) continue;
+        $dT = (float) $dT; $heat = (float) $heat; $kwh = (float) $kwh;
         $fr = $heat / (CP_WATER * 1000 * $dT) * 60;     // kg/s to l/min, about 1 kg per litre
         $list[] = array('start' => $ts, 'end' => $ts + 86400, 'dT' => r($dT, 2), 'flowrate' => r($fr, 2),
             'heat_kw' => r($heat / 1000, 2), 'heat_kwh' => r($kwh, 1),
@@ -1090,39 +1092,42 @@ function coldest_days_hydraulics($system_stats, $systemid, $cold_days, $days)
     return array('dT' => $wdT / $w, 'flowrate' => $wfr / $w, 'heat_kw' => $wh / $w / 1000, 'days' => $list);
 }
 
-// Heat demand fit (heatloss_fit.php, from the old heat demand explorer) on the daily stats
-function heat_loss_fit($system_stats, $systemid)
+// The daily stats fields the measurements read (DAILY_FIELDS), every day:
+// timestamp => field => value as the CSV gives it ("" when empty). One request per system
+function load_daily($system_stats, $systemid)
 {
-    $fields = "timestamp,combined_heat_mean,combined_roomT_mean,combined_outsideT_mean,weighted_flowT," .
-        "running_returnT_mean,combined_data_length,cooling_heat_kwh";
-    $csv = $system_stats->get_daily($systemid, false, false, $fields);
-    if ($csv === false || !is_string($csv)) return null;
-
+    $daily = array();
+    $csv = $system_stats->get_daily($systemid, false, false, DAILY_FIELDS);
+    if ($csv === false || !is_string($csv)) return $daily;
     $lines = explode("\n", trim($csv));
     $header = explode(",", array_shift($lines));
-    $col = array_flip($header);
-    $rows = array();
-    $valid_room = false;
     foreach ($lines as $line) {
         $p = explode(",", $line);
         if (count($p) != count($header)) continue;
-        $rows[] = $p;
-        if ((float) $p[$col['combined_roomT_mean']] > 0) $valid_room = true;
+        $row = array_combine($header, $p);
+        $daily[(int) $row['timestamp']] = $row;
     }
+    return $daily;
+}
+
+// Heat demand fit (heatloss_fit.php, from the old heat demand explorer) on the daily stats
+function heat_loss_fit($daily)
+{
+    $valid_room = false;
+    foreach ($daily as $p) if ((float) $p['combined_roomT_mean'] > 0) { $valid_room = true; break; }
 
     $pts = array(); $start = null; $end = null; $max_dT = 0; $room_sum = 0;
-    foreach ($rows as $p) {
-        $roomT = $valid_room ? (float) $p[$col['combined_roomT_mean']] : ROOM_T;
-        if (!($roomT > 0 && (float) $p[$col['combined_data_length']] > 64800)) continue;
-        if ((float) $p[$col['weighted_flowT']] == 0 && (float) $p[$col['running_returnT_mean']] == 0) continue;
-        if ($p[$col['combined_outsideT_mean']] === "") continue;
-        $x = $roomT - (float) $p[$col['combined_outsideT_mean']];
-        $y = (float) $p[$col['combined_heat_mean']] * 0.001;
-        $cool = (float) $p[$col['cooling_heat_kwh']];
+    foreach ($daily as $ts => $p) {
+        $roomT = $valid_room ? (float) $p['combined_roomT_mean'] : ROOM_T;
+        if (!($roomT > 0 && (float) $p['combined_data_length'] > 64800)) continue;
+        if ((float) $p['weighted_flowT'] == 0 && (float) $p['running_returnT_mean'] == 0) continue;
+        if ($p['combined_outsideT_mean'] === "") continue;
+        $x = $roomT - (float) $p['combined_outsideT_mean'];
+        $y = (float) $p['combined_heat_mean'] * 0.001;
+        $cool = (float) $p['cooling_heat_kwh'];
         if ($cool > 0) $y -= $cool / 24.0;
         $pts[] = array($x, $y);
         $room_sum += $roomT;
-        $ts = (int) $p[$col['timestamp']];
         if ($start === null || $ts < $start) $start = $ts;
         if ($end === null || $ts > $end) $end = $ts;
         if ($x > $max_dT) $max_dT = $x;
@@ -1134,7 +1139,7 @@ function heat_loss_fit($system_stats, $systemid)
     if (!$hd || $hd['base_DT'] < 0) return null;
     $m = $hd['m']; $b = $hd['b']; $base = $hd['base_DT'];
 
-    return array('m' => $m, 'b' => $b, 'base_dT' => $base, 'n' => count($pts), 'pts' => $pts,
+    return array('m' => $m, 'b' => $b, 'base_dT' => $base, 'n' => count($pts),
         'pi' => calculatePIStats($pts, $m, $b, 0), 'start' => $start, 'end' => $end + 86400,
         'max_dT' => $max_dT, 'room_source' => $valid_room ? "feed" : "assumed", 'roomT_mean' => $valid_room ? r($room_sum / count($pts), 1) : null);
 }
@@ -1416,12 +1421,14 @@ function design_outside_temperature($days)
             $block['t990'] = percentile_exceeded($v, 0.990);
             $block['min'] = $v[0];
             $pooled = array_merge($pooled, $v);
+            // The coldest hour of the blocks used, the same hours as the percentiles; the earliest on a tie
+            foreach ($hours as $t => $x) if ($t >= $start && $t < $end && ($coldest === null || $x < $coldest['outsideT'] || ($x == $coldest['outsideT'] && $t < $coldest['start'])))
+                $coldest = array('start' => $t, 'end' => $t + 3600, 'outsideT' => $x);
         }
         $blocks[] = $block;
     }
     if (!count($pooled)) return null;
     sort($pooled);
-    foreach ($hours as $t => $x) if ($coldest === null || $x < $coldest['outsideT']) $coldest = array('start' => $t, 'end' => $t + 3600, 'outsideT' => $x);
 
     $used = array_filter($blocks, function ($b) { return isset($b['t996']); });
     return array('t996' => percentile_exceeded($pooled, 0.996), 't990' => percentile_exceeded($pooled, 0.990),
@@ -1460,8 +1467,9 @@ function r($v, $dp)
     return $v === null ? null : round($v, $dp);
 }
 
-// Coldest day of the last year, by outside temperature weighted by heat output,
-// from the daily stats. Same rules as the old scripts/coldest_day.php, so the
+// Coldest day of the latest year of data (the 365 days to the latest daily
+// stats day, as the other measurements), by outside temperature weighted by
+// heat output, from the daily stats. Same rules as the old scripts/coldest_day.php, so the
 // system_meta coldest day fields read by the system page, the coldest day view
 // and the home page flow temperature view don't change:
 //   no day below 4 °C                       -> clear the fields
@@ -1471,12 +1479,15 @@ function r($v, $dp)
 function coldest_day($emoncms_mysqli, $appid)
 {
     if ($appid <= 0) return array('action' => 'keep', 'day' => null);
-    $since = time() - 365 * 86400;
+    $last = $emoncms_mysqli->query("SELECT MAX(timestamp) AS t FROM myheatpump_daily_stats WHERE id = $appid");
+    $last = $last ? $last->fetch_object() : null;
+    if (!$last || $last->t === null) return array('action' => 'clear', 'day' => null);
+    $since = (int) $last->t - 365 * 86400;
     $result = $emoncms_mysqli->query("SELECT timestamp, weighted_outsideT, running_roomT_mean, weighted_flowT, combined_cop FROM myheatpump_daily_stats " .
         "WHERE id = $appid AND timestamp > $since AND weighted_outsideT IS NOT NULL ORDER BY weighted_outsideT ASC LIMIT 1");
     $row = $result ? $result->fetch_object() : null;
     if (!$row || $row->weighted_outsideT >= 4) return array('action' => 'clear', 'day' => null);
-    if ($row->weighted_outsideT > -10 && $row->weighted_outsideT < 5 && $row->combined_cop > 0) return array('action' => 'set', 'day' => $row);
+    if ($row->weighted_outsideT > -10 && $row->combined_cop > 0) return array('action' => 'set', 'day' => $row);
     return array('action' => 'keep', 'day' => null);
 }
 
@@ -1523,7 +1534,7 @@ function load_days($mysqli, $systemid)
 
 function save_days($mysqli, $systemid, $days)
 {
-    $cols = array('data_s', 'heat_kwh', 'outsideT', 'roomT', 'outsideT_hourly', 'roomT_hourly', 'space_s', 'space_kwh', 'space_flowT', 'space_outsideT',
+    $cols = array('data_s', 'heat_kwh', 'outsideT', 'roomT', 'outsideT_hourly', 'roomT_hourly', 'space_kwh', 'space_flowT', 'space_outsideT',
         'heat_max4h', 'heat_max4h_start', 'space_flowT_max4h', 'space_flowT_max4h_start', 'dhw_flag', 'events', 'flowmap');
     $stmt = $mysqli->prepare("REPLACE INTO measurement_day (system_id, timestamp, `".implode("`,`", $cols)."`) VALUES (".
         implode(",", array_fill(0, count($cols) + 2, "?")).")");

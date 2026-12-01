@@ -46,7 +46,6 @@ $schema['measurement_day'] = array(
                                                                                              // with under half its data); null if no room feed
 
     // Space heating: running, not DHW, not cooling (as the dashboard's space heating stats)
-    'space_s'             => array('type' => 'int(11)', 'Null' => true, 'default' => null),   // running seconds
     'space_kwh'           => array('type' => 'float', 'Null' => true, 'default' => null),
     'space_flowT'         => array('type' => 'float', 'Null' => true, 'default' => null),     // weighted by heat output
     'space_outsideT'      => array('type' => 'float', 'Null' => true, 'default' => null),     // weighted by heat output

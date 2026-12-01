@@ -316,7 +316,7 @@ function show() {
                     }
                     // The Measurements card's efficiency tiles and data checks use the last 365 days
                     if (period == "last365") {
-                        window.hp_last365_loaded = true;
+                        hp_ms_data.last365_loaded = true;
                         if (typeof measurements_card_render == "function") measurements_card_render();
                     }
                 }
@@ -868,7 +868,7 @@ function hp_open_measured_hydraulics(start, end, dT, flowrate, heat_kw) {
         { category: category, key: "heatpump_flowT", col: col, title: "Flow temperature, " + how + ". Flow − return is the " + dT.toFixed(1) + " K ΔT on the Measurements card" + note },
         { category: category, key: "heatpump_returnT", col: col, title: "Return temperature, " + how + ". Flow − return is the " + dT.toFixed(1) + " K ΔT on the Measurements card" + note },
         { category: category, key: "heatpump_heat", col: col, title: "Heat output, " + how + ": " + heat_kw.toFixed(2) + " kW. Flow rate = " + (heat_kw * 1000).toFixed(0) +
-            " W ÷ (4150 J/L/K × " + dT.toFixed(2) + " K) × 60 = " + flowrate.toFixed(1) + " l/min on the Measurements card" + note }];
+             " W ÷ (" + hp_sys.CP_WATER * 1000 + " J/L/K × " + dT.toFixed(2) + " K) × 60 = " + flowrate.toFixed(1) + " l/min on the Measurements card" + note }];
     hp_open_measured(start, end, category, cells);
 }
 

@@ -29,13 +29,11 @@ var heatdemand_data = null;
 
 // Days with less data than this (s) are left out, as the measurement script
 var HEATDEMAND_MIN_LENGTH = 64800;
-// Room temperature with no room temperature feed, as the measurement script's ROOM_T
-var HEATDEMAND_ROOM_T = 20;
 
 // Explore controls, kept while the card is drawn again. outsideT starts at the
 // form's design temperature, else the measured 99.6% one
 var heatdemand_state = { open: false, info: false, period: "all", mode: "combined", outsideT: null,
-    roomT: HEATDEMAND_ROOM_T, fixed_room: false, min_dT: 0, min_quality: 0, split: "none" };
+    roomT: hp_sys.ROOM_T, fixed_room: false, min_dT: 0, min_quality: 0, split: "none" };
 // Set by a ?heatdemand=1 link before the card is drawn: open it with the tool expanded
 var heatdemand_autoopen = false;
 
@@ -82,11 +80,8 @@ function ols(X, y) {
         sse += (y[r] - fit) ** 2;
         sst += (y[r] - mean) ** 2;
     }
-    // Standard error from diagonal of s²(XᵀX)⁻¹. 95% interval uses the normal approximation (n > 30)
-    var s2 = sse / (n - k);
-    var se = beta.map(function (_, i) { return Math.sqrt(s2 * inv[i][i]); });
-
-    return { beta: beta, se: se, r2: sst > 0 ? 1 - sse / sst : 1, n: n, s2: s2, inv: inv };
+    // s²: the residual variance, for the outlier trimming
+    return { beta: beta, r2: sst > 0 ? 1 - sse / sst : 1, s2: sse / (n - k) };
 }
 
 // Line fit with outlier trimming: drop points more than 2.5 standard errors from the line and refit
@@ -170,7 +165,7 @@ function heatdemand_load() {
                     quality: f(p, "quality_heat") });
             });
             // As the measurement script: the room temperature feed when there is
-            // one, else HEATDEMAND_ROOM_T for every day
+            // one, else hp_sys.ROOM_T for every day
             var room = rows.some(function (r) { return r.roomT > 0; });
             if (!room) heatdemand_state.fixed_room = true;
             done({ rows: rows, room: room });

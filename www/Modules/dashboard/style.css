@@ -156,7 +156,7 @@
   cursor: pointer;
 }
 
-/* -- System card: the system form below the totals (concept) ----------------- */
+/* -- System card: the system form below the totals ------------------------- */
 
 .hp-sys-unit { margin-left: 4px; font-size: 13px; font-weight: normal; color: var(--bs-secondary-color); }
 
@@ -287,7 +287,7 @@
 .hp-sys-period:hover, .hp-sys-period:hover b { text-decoration: underline; }
 .hp-sys-period .hp-sys-badge { cursor: pointer; background: rgba(var(--bs-link-color-rgb), 0.08); }
 
-/* -- Measurements card (concept) ----------------------------------------------- */
+/* -- Measurements card ---------------------------------------------------------- */
 
 #measurements-block.is-collapsed { padding-bottom: 2px; }
 .hp-ms-section { margin-top: 8px; }
