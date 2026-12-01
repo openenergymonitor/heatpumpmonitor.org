@@ -71,6 +71,39 @@
 //        heating, and flow rate implied as mean heat / (cp × ΔT) rather than
 //        read from the flow meter, whose units differ between systems. Mean of
 //        the days weighted by space heating heat, with the lowest and highest day.
+//    loop_volume
+//        Water between the heat meter's return and flow sensors (primary
+//        pipework and the heat pump), from return temperature steps of
+//        LOOP_STEP_K or more within a minute with the pump running, mostly
+//        the ends of hot water runs. The step reaches the flow sensor one loop
+//        delay later: the delay between the half-way points times the flow
+//        rate over it. Flow rate from the flow rate feed scaled to l/min by
+//        the day's heat / (cp × ΔT) in running (its units differ between
+//        systems), else heat / (cp × ΔT) over the delay, which is large while
+//        the step is in the loop. Median of the latest year's events, with
+//        the 10th and 90th percentile. analysis/comparison/docs/manual_loop_lag.md
+//    system_volume
+//        Water-equivalent volume of the heating circuit (water, and the
+//        emitters' and heat pump's own metal) from the warm-up after each
+//        space heating start: heat output less the emitters' output, over the
+//        rise in mean water temperature. Emitter output is K × (MWT - room)^1.3,
+//        K fitted to the latest year's space heating with the mean water
+//        temperature steady. Median of the latest year's starts, with the
+//        10th and 90th percentile. As the dashboard Options panel's system
+//        volume tool, which takes the emitter spec from a histogram instead.
+//    pump_only_power
+//        Mean electricity with the compressor off and the pump circulating
+//        for PUMP_SETTLE_S or more, not hot water.
+//    meter_k
+//        Heat / (flow rate × ΔT) in steady running (space heating, METER_STEADY_S
+//        or more after a start, as pumponly.php), W per l/min per K: about
+//        CP_WATER × 1000 / 60 = 69.2 for water if the flow and return feeds are
+//        the heat meter's own sensors (details.percent), lower with glycol. A
+//        flow rate feed in m³/h is converted.
+//
+// The scan keeps the events and sums behind these per day
+// (measurement_day.events). Days of the latest year scanned before the
+// current EVENTS_VERSION are scanned again.
 //
 // Measurements that come from one period carry start_time and end_time;
 // selected days are listed with their timestamps in details.
@@ -95,7 +128,7 @@ $system_stats = new SystemStats($mysqli, $system);
 require "$dir/../feed_scan/phpfina_reader.php";
 require "$dir/heatloss_fit.php";
 
-const VERSION = 15;                  // 2: flowT_typical_design details.points, 3: no hot water flag fits the colder days,
+const VERSION = 17;                  // 2: flowT_typical_design details.points, 3: no hot water flag fits the colder days,
                                      // 4: flowT_coldest_days replaces the flow temperature fits, 5: 3 coldest days rather than 5,
                                      // 6: flowT_coldest_days is the highest of the days, not the median,
                                      // 7: no settling time after DHW, days ranked by space heating outside temperature,
@@ -107,6 +140,8 @@ const VERSION = 15;                  // 2: flowT_typical_design details.points, 
                                      // 14: flow map within FLOWMAP_MIN/MAX_OUTSIDE and FLOWMAP_MIN/MAX_FLOW,
                                      // 15: flow map peaks down to the 99.6% design outside temperature, inferred design
                                      //     flow at the colder of it and the form's, and no lower than the coldest peak
+                                     // 16: loop_volume, system_volume
+                                     // 17: pump_only_power, meter_k
 const PHPFINA_DIR = "/var/opt/emoncms/phpfina/";
 const TIMEZONE = "Europe/London";
 const FILL_MAX_S = 900;              // forward fill gaps shorter than this, as the myheatpump app
@@ -136,6 +171,30 @@ const FLOW_INFER_PROMINENCE = 0.15;  // a peak stands out by this share of the h
 const FLOW_INFER_MIN_COLUMN = 0.01;  // 1 K outside columns with less of the heat get no peak
 const FLOW_INFER_MIN_COLUMN_COLD = 0.002;  // or, from the 99.6% design outside temperature up, less than this
 const FLOWMAP_PNG_TAIL = 0.001;      // the year's PNG leaves out stray bins with this share of the heat at each end of each axis
+const CP_L = 4130;                   // J/L/K, water at 40-50 °C, for volumes
+const LOOP_STEP_K = 8;               // K: a return temperature fall of this much within 60 s is a loop event
+const LOOP_MIN_DELAY_S = 3;          // loop delays outside this range are left out
+const LOOP_MAX_DELAY_S = 300;
+const LOOP_MIN_EVENTS = 3;           // loop events in the latest year for a loop_volume
+const FLOW_CAL_MIN = 360;            // running samples in a day to scale the flow rate feed to l/min
+const START_SKIP = 6;                // samples after a start before the warm-up counts (the heat pump's own water first)
+const START_MAX = 180;               // samples of warm-up counted at most (30 minutes)
+const START_MIN = 30;                // and at least (5 minutes)
+const START_MIN_RISE = 2;            // K rise in mean water temperature over a counted warm-up
+const START_MIN_STARTS = 5;          // starts in the latest year for a system_volume
+const EMIT_N = 1.3;                  // emitter exponent
+const EMIT_STEADY = 0.0005;          // K/s: mean water temperature this steady counts for the emitter fit
+const EMIT_MIN_SAMPLES = 360;        // steady samples in the latest year for the emitter fit
+const EVENT_LOOKBACK = 12;           // samples before an event and after (the warm-up is the longer)
+const EVENT_LOOKAHEAD = START_SKIP + START_MAX + 4;
+const EVENTS_KEEP = 200;             // latest events listed in a measurement's details
+const EVENTS_VERSION = 3;            // measurement_day.events: 1 loop and start events, 2 pump-only and meter sums, 3 pump-only once the pump has run PUMP_SETTLE_S
+const PUMP_SETTLE_S = 180;           // pump-only samples count once the compressor has been off and the pump circulating this long
+const PUMP_FLOW_SHARE = 0.3;         // pump circulating: flow rate at least this share of the day's mean running flow rate
+const PUMP_MIN_LPM = 3;              // and at least this (l/min)
+const PUMP_MIN_SAMPLES = 360;        // pump-only samples in the latest year for pump_only_power
+const METER_STEADY_S = 600;          // meter_k samples count from this long after a start
+const METER_MIN_SAMPLES = 360;       // running samples in the latest year for meter_k
 
 $only_id = false;
 $full = false;
@@ -239,7 +298,7 @@ function scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz)
     }
 
     // phpfina feeds: heat and elec required, the rest optional
-    $keys = array("elec", "heat", "flowT", "outsideT", "roomT", "dhw", "cooling");
+    $keys = array("elec", "heat", "flowT", "returnT", "flowrate", "outsideT", "roomT", "dhw", "cooling");
     $meta = array();
     $fh = array();
     foreach ($keys as $k) {
@@ -257,14 +316,17 @@ function scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz)
 
     // From the last stored day: its 4 hour windows run into the next day. If any
     // day of the latest year has no flow map at the current bins (stored before
-    // the flow map, or at other bins), from the first such day
+    // the flow map, or at other bins), or no events (stored before them), from
+    // the first such day
+    $has_events = isset($meta["flowT"]) && isset($meta["returnT"]);
     $date = new DateTime("now", $tz);
     if (!$full && count($days)) {
         $from = max(array_keys($days));
-        if (isset($meta["flowT"]) && isset($meta["outsideT"])) {
-            foreach ($days as $ts => $d) {
-                if ($ts > $from - FLOW_DAYS * 86400 && !flowmap_current(isset($d['flowmap']) ? $d['flowmap'] : null)) { $from = $ts; break; }
-            }
+        $last = $from;
+        foreach ($days as $ts => $d) {
+            if ($ts <= $last - FLOW_DAYS * 86400) continue;
+            if ((isset($meta["flowT"]) && isset($meta["outsideT"]) && !flowmap_current(isset($d['flowmap']) ? $d['flowmap'] : null)) ||
+                ($has_events && (!isset($d['events']['v']) || $d['events']['v'] < EVENTS_VERSION))) { $from = $ts; break; }
         }
         $date->setTimestamp($from);
     } else {
@@ -281,6 +343,8 @@ function scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz)
 
     $out = array();
     $bins = array();          // rolling 10 minute bins: [start, heat_sum, heat_n, sp_hf, sp_h, sp_n, day]
+    $tail = null;             // the previous day's last samples, for events either side of midnight
+    $fr_k_last = null;        // the latest day's flow rate feed to l/min, for days with too little running to scale it
 
     while ($date->getTimestamp() < $end) {
         $day = $date->getTimestamp();
@@ -369,6 +433,25 @@ function scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz)
         }
         $bins[] = $bin;
 
+        // Loop and start events, with the previous day's tail in front: events
+        // are taken up to EVENT_LOOKAHEAD before the end, the rest the next day
+        $events = null;
+        if ($has_events) {
+            $ev_keys = array("flowT", "returnT", "heat", "elec", "dhw", "flowrate", "roomT");
+            $buf = array();
+            $tail_n = $tail ? count($tail["flowT"]) : 0;
+            foreach ($ev_keys as $k) {
+                if (!isset($d[$k])) { $buf[$k] = null; continue; }
+                $buf[$k] = $tail_n ? array_merge($tail[$k] !== null ? $tail[$k] : array_fill(0, $tail_n, NAN), $d[$k]) : $d[$k];
+            }
+            $buf['t0'] = $day - $tail_n * 10;
+            $events = scan_events($buf, $tail_n, $tail_n + $n, max(EVENT_LOOKBACK, $tail_n - EVENT_LOOKAHEAD),
+                $tail_n + $n - EVENT_LOOKAHEAD, $starting_power, $fr_k_last);
+            if ($events['fr_k'] !== null) $fr_k_last = $events['fr_k'];
+            $tail = array();
+            foreach ($ev_keys as $k) $tail[$k] = $buf[$k] !== null ? array_slice($buf[$k], -(EVENT_LOOKBACK + EVENT_LOOKAHEAD)) : null;
+        }
+
         $hourly = array();
         $hours = intdiv($n * 10, 3600);
         for ($h = 0; $h < $hours; $h++) {
@@ -388,6 +471,7 @@ function scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz)
             'heat_max4h' => null, 'heat_max4h_start' => null,
             'space_flowT_max4h' => null, 'space_flowT_max4h_start' => null,
             'dhw_flag' => $has_dhw ? 1 : 0,
+            'events' => $events,
             'flowmap' => ($flow_a !== null && $out_a !== null) ?
                 array('ob' => FLOWMAP_OUTSIDE_BINS, 'fb' => FLOWMAP_FLOW_BINS, 's' => array_map($round, $fm)) : null
         );
@@ -458,6 +542,170 @@ function roll_windows($bins, &$out)
             }
         }
     }
+}
+
+// Loop and start events in a buffer of filled 10 s samples ($b: flowT,
+// returnT, heat, elec and, or null, dhw, flowrate, roomT; t0 the time of the
+// first sample). The day is samples $d0 to $d1 (the emitter and flow rate
+// sums); events are taken where they start from $e0 up to $e1, which leaves
+// EVENT_LOOKBACK before and EVENT_LOOKAHEAD after each. Returns
+//   loop:   [time, delay s, flow rate l/min, volume L, return step K] per return temperature step
+//   starts: [time, heat J, Σ (MWT - room)^1.3 × 10 s, MWT rise K, seconds] per space heating start
+//   emit:   [Σ heat × x^1.3, Σ x^2.6, samples] with x = MWT - room, while space heating with MWT steady
+//   room:   1 if the room temperature feed was used, 0 if ROOM_T
+//   meter:  [Σ heat, Σ flow rate × ΔT, samples] in steady space heating (flow rate feed units)
+//   pump:   pump-only samples: n, elec (Σ W)
+//   fr_k:   the flow rate feed to l/min (the day's, else $fr_k_prev)
+//   v:      EVENTS_VERSION
+function scan_events($b, $d0, $d1, $e0, $e1, $sp, $fr_k_prev = null)
+{
+    $F = $b['flowT']; $R = $b['returnT']; $H = $b['heat']; $E = $b['elec'];
+    $D = $b['dhw']; $FR = $b['flowrate']; $RM = $b['roomT'];
+    $n = count($F);
+
+    // Room temperature: the feed where it covers half the day (its mean filling gaps), else ROOM_T
+    $rs = 0; $rn = 0;
+    if ($RM !== null) for ($i = $d0; $i < $d1; $i++) if ($RM[$i] == $RM[$i]) { $rs += $RM[$i]; $rn++; }
+    $room_feed = $rn >= 0.5 * ($d1 - $d0);
+    $rmean = $room_feed ? $rs / $rn : ROOM_T;
+    $M = array(); $X = array();
+    for ($i = 0; $i < $n; $i++) {
+        $M[$i] = ($F[$i] + $R[$i]) / 2;      // NAN if either is
+        $X[$i] = $M[$i] - ($room_feed && $RM[$i] == $RM[$i] ? $RM[$i] : $rmean);
+    }
+    $dhw = function ($i) use ($D) { return $D !== null && $D[$i] >= 0.5; };
+
+    // Flow rate feed to l/min: heat / (cp × ΔT) against flow rate × ΔT in running
+    $fr_k = null;
+    if ($FR !== null) {
+        $sh = 0; $sf = 0; $c = 0;
+        for ($i = $d0; $i < $d1; $i++) {
+            $dt = $F[$i] - $R[$i];
+            if ($E[$i] >= $sp && $dt >= 3 && $H[$i] > 200 && $FR[$i] > 0) { $sh += $H[$i]; $sf += $FR[$i] * $dt; $c++; }
+        }
+        if ($c >= FLOW_CAL_MIN && $sf > 0) $fr_k = $sh / (CP_L / 60 * $sf);
+
+        // Heat meter consistency: steady space heating, as pumponly.php
+        $mh = 0; $mf = 0; $mc = 0; $on = 0;
+        for ($i = 0; $i < $d1; $i++) {
+            if (!($E[$i] >= $sp)) { $on = 0; continue; }
+            $on++;
+            if ($i < $d0 || $on * 10 < METER_STEADY_S || $dhw($i) || !($H[$i] > 0) || !($FR[$i] > 0)) continue;
+            $dt = $F[$i] - $R[$i];
+            if (!($dt == $dt)) continue;
+            $mh += $H[$i]; $mf += $FR[$i] * $dt; $mc++;
+        }
+        $meter = array(round($mh), r($mf, 2), $mc);
+    } else $meter = null;
+
+    // Pump-only: the compressor off and the pump circulating (flow rate at least
+    // PUMP_FLOW_SHARE of the day's mean running flow rate and PUMP_MIN_LPM) for
+    // PUMP_SETTLE_S or more, not hot water
+    $pump = null;
+    $qk = $fr_k !== null ? $fr_k : $fr_k_prev;
+    if ($FR !== null && $qk !== null) {
+        $fs = 0; $fn = 0;
+        for ($i = $d0; $i < $d1; $i++) if ($E[$i] >= $sp && $FR[$i] > 0) { $fs += $FR[$i]; $fn++; }
+        $fmin = max(PUMP_MIN_LPM / $qk, PUMP_FLOW_SHARE * ($fn >= 30 ? $fs / $fn : 0));    // flow rate feed units
+        $pn = 0; $se = 0;
+        $off = 0;    // samples since the compressor stopped and the pump started, the buffer's start counting as both
+        $pon = 0;
+        for ($i = 0; $i < $d1; $i++) {
+            $pon = $FR[$i] >= $fmin ? $pon + 1 : 0;
+            if ($E[$i] >= $sp) { $off = 0; continue; }
+            $off = min($off + 1, $pon);
+            if ($i < $d0 || $off * 10 < PUMP_SETTLE_S || !($E[$i] == $E[$i]) || $dhw($i)) continue;
+            $pn++; $se += $E[$i];
+        }
+        if ($pn > 0) $pump = array('n' => $pn, 'elec' => round($se, 1));
+    }
+
+    // Emitter fit sums: space heating with the mean water temperature steady
+    $shx = 0; $sxx = 0; $ne = 0;
+    for ($i = max($d0, 3); $i < min($d1, $n - 3); $i++) {
+        if (!($E[$i] >= $sp) || $dhw($i) || !($H[$i] > 0) || !($X[$i] > 2)) continue;
+        $dm = ($M[$i + 3] - $M[$i - 3]) / 60;
+        if (!(abs($dm) < EMIT_STEADY)) continue;
+        $p = pow($X[$i], EMIT_N);
+        $shx += $H[$i] * $p; $sxx += $p * $p; $ne++;
+    }
+
+    // Loop events: the return falls LOOP_STEP_K within 60 s; the flow follows one loop delay later
+    $loop = array();
+    for ($j = max($e0, EVENT_LOOKBACK); $j < min($e1, $n - 70); $j++) {
+        if (!($R[$j - 1] - $R[$j + 5] >= LOOP_STEP_K) || $R[$j - 2] - $R[$j + 4] >= LOOP_STEP_K) continue;
+        $ev = loop_event($F, $R, $H, $FR, $fr_k, $j);
+        if ($ev) $loop[] = array($b['t0'] + $j * 10, r($ev[0], 1), r($ev[1], 2), r($ev[2], 2), r($ev[3], 1));
+        $j += 59;
+    }
+
+    // Starts: space heating warm-ups, from START_SKIP samples after the start
+    // while running space heating with heat output, up to START_MAX samples
+    $starts = array();
+    for ($i = max($e0, 1); $i < min($e1, $n - START_SKIP - START_MAX); $i++) {
+        if (!($E[$i] >= $sp) || !($E[$i - 1] < $sp) || $dhw($i)) continue;
+        $j = $i + START_SKIP;
+        $q = 0; $sx = 0; $k = $j;
+        if ($M[$j] == $M[$j]) {
+            while ($k - $j < START_MAX && $E[$k] >= $sp && !$dhw($k) && $H[$k] > 0 && $X[$k] == $X[$k]) {
+                $q += $H[$k] * 10; $sx += pow(max($X[$k], 0), EMIT_N) * 10; $k++;
+            }
+            $rise = $k > $j ? $M[$k - 1] - $M[$j] : 0;
+            if ($k - $j >= START_MIN && $rise > START_MIN_RISE)
+                $starts[] = array($b['t0'] + $i * 10, round($q), r($sx, 1), r($rise, 2), ($k - $j) * 10);
+        }
+        $i = max($i, $k);
+    }
+
+    return array('v' => EVENTS_VERSION, 'loop' => $loop, 'starts' => $starts, 'emit' => array(round($shx), r($sxx, 1), $ne),
+        'room' => $room_feed ? 1 : 0, 'meter' => $meter, 'pump' => $pump, 'fr_k' => $fr_k !== null ? r($fr_k, 4) : null);
+}
+
+// One loop event at sample $j (the start of the return's fall). The levels
+// before are the means of the 6 samples before, which must be steady; after,
+// the lowest in the next 5 minutes (return) and 10 minutes (flow). The delay
+// is between the half-way points, the flow rate the mean over it. Returns
+// [delay s, flow rate l/min, volume L, return step K] or null
+function loop_event($F, $R, $H, $FR, $fr_k, $j)
+{
+    $rb = array_slice($R, $j - 7, 6); $fb = array_slice($F, $j - 7, 6);
+    if (is_nan(array_sum($rb)) || is_nan(array_sum($fb))) return null;
+    if (max($rb) - min($rb) > 1 || max($fb) - min($fb) > 1) return null;
+    $Rb = array_sum($rb) / 6; $Fb = array_sum($fb) / 6;
+    $Ra = INF; for ($i = $j; $i <= $j + 30; $i++) if ($R[$i] < $Ra) $Ra = $R[$i];
+    $Fa = INF; for ($i = $j; $i <= $j + 60; $i++) if ($F[$i] < $Fa) $Fa = $F[$i];
+    $dR = $Rb - $Ra; $dF = $Fb - $Fa;
+    if ($dR < LOOP_STEP_K || $dF < 0.5 * $dR) return null;
+
+    $tR = half_way($R, $j - 1, ($Rb + $Ra) / 2, $j + 31);
+    if ($tR === null) return null;
+    $tF = half_way($F, (int) floor($tR), ($Fb + $Fa) / 2, $j + 61);
+    if ($tF === null) return null;
+    $delay = ($tF - $tR) * 10;
+    if ($delay < LOOP_MIN_DELAY_S || $delay > LOOP_MAX_DELAY_S) return null;
+
+    // Flow over the delay: the pump running, heat going out
+    $a = (int) floor($tR); $z = (int) ceil($tF);
+    $sh = 0; $sdt = 0; $sfr = 0; $nfr = 0;
+    for ($i = $a; $i <= $z; $i++) {
+        $dt = $F[$i] - $R[$i];
+        if (!($H[$i] > 0) || !($dt >= 3)) return null;
+        $sh += $H[$i]; $sdt += $dt;
+        if ($FR !== null && $FR[$i] == $FR[$i]) { $sfr += $FR[$i]; $nfr++; }
+    }
+    $q = ($fr_k !== null && $nfr == $z - $a + 1) ? $fr_k * $sfr / $nfr : $sh / (CP_L * $sdt) * 60;
+    return array($delay, $q, $delay * $q / 60, $dR);
+}
+
+// First fractional index from $i0 (before $i_max) where $a falls to $level
+function half_way($a, $i0, $level, $i_max)
+{
+    for ($i = max($i0, 1); $i < $i_max; $i++) {
+        if (!($a[$i] <= $level)) continue;
+        if ($a[$i - 1] <= $level) return (float) ($i - 1 >= $i0 ? $i - 1 : $i);
+        return $i - 1 + ($a[$i - 1] - $level) / ($a[$i - 1] - $a[$i]);
+    }
+    return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -607,7 +855,116 @@ function derive($system_stats, $systemid, $days, $meta)
         }
     }
 
+    // Primary loop and heating system volumes, and the heat meter checks, from the latest year's events
+    foreach (volume_measurements($days) as $name => $x) $m[$name] = $x;
+    foreach (meter_measurements($days) as $name => $x) $m[$name] = $x;
+
     return $m;
+}
+
+// loop_volume and system_volume from the events of the latest year of days
+function volume_measurements($days)
+{
+    $m = array();
+    if (!count($days)) return $m;
+    $since = max(array_keys($days)) - FLOW_DAYS * 86400;
+    $loop = array(); $starts = array(); $shx = 0; $sxx = 0; $ne = 0; $room = 0; $ev_days = 0;
+    foreach ($days as $ts => $d) {
+        if ($ts <= $since || !isset($d['events'])) continue;
+        $e = $d['events'];
+        foreach ($e['loop'] as $x) $loop[] = $x;
+        foreach ($e['starts'] as $x) $starts[] = $x;
+        $shx += $e['emit'][0]; $sxx += $e['emit'][1]; $ne += $e['emit'][2];
+        $room += $e['room']; $ev_days++;
+    }
+
+    if (count($loop) >= LOOP_MIN_EVENTS) {
+        $vols = array_column($loop, 3);
+        sort($vols);
+        $list = array_slice($loop, -EVENTS_KEEP);
+        $m['loop_volume'] = measurement(r(quantile($vols, 0.5), 2), "L", count($vols), r(quantile($vols, 0.1), 2), r(quantile($vols, 0.9), 2),
+            $loop[0][0], $loop[count($loop) - 1][0], array(
+                'method' => "Return temperature steps of ".LOOP_STEP_K." K or more within 60 s with the pump running (mostly the ends of hot water runs): ".
+                    "the delay between the half-way points of the return and flow steps times the flow rate over it. Median of the latest year's events, lower and upper the 10th and 90th percentile",
+                'delay_s' => r(quantile_of($loop, 1, 0.5), 1), 'delay_lower' => r(quantile_of($loop, 1, 0.1), 1), 'delay_upper' => r(quantile_of($loop, 1, 0.9), 1),
+                'flowrate' => r(quantile_of($loop, 2, 0.5), 2),
+                'flowrate_method' => "Flow rate feed scaled to l/min by the day's heat / (cp × ΔT) in running, else heat / (cp × ΔT) over the delay",
+                'events_fields' => array('time', 'delay_s', 'flowrate', 'volume', 'step_K'),
+                'events' => $list));
+    }
+
+    // Emitter output K × x^1.3 from the steady samples, then each start's
+    // heat less the emitters' output over its mean water temperature rise
+    if ($ne >= EMIT_MIN_SAMPLES && $sxx > 0 && count($starts) >= START_MIN_STARTS) {
+        $K = $shx / $sxx;
+        $per = array();
+        foreach ($starts as $x) {
+            $v = ($x[1] - $K * $x[2]) / (CP_L * $x[3]);
+            if ($v > 0) $per[] = array($x[0], r($v, 1), $x[3], $x[4]);
+        }
+        if (count($per) >= START_MIN_STARTS) {
+            $vols = array_column($per, 1);
+            sort($vols);
+            $m['system_volume'] = measurement(r(quantile($vols, 0.5), 1), "L", count($vols), r(quantile($vols, 0.1), 1), r(quantile($vols, 0.9), 1),
+                $per[0][0], $per[count($per) - 1][0], array(
+                    'method' => "Each space heating start's warm-up: heat output less the emitters' output (K × (MWT - room)^".EMIT_N.", fitted with the mean water temperature steady) ".
+                        "over the rise in mean water temperature × cp. Median of the latest year's starts, lower and upper the 10th and 90th percentile. ".
+                        "Water-equivalent: includes the emitters' and heat pump's own metal",
+                    'emitter_kw50' => r($K * pow(50, EMIT_N) / 1000, 2), 'emitter_samples' => $ne,
+                    'room' => $room >= 0.5 * $ev_days ? "feed" : "assumed", 'room_temperature' => ROOM_T,
+                    'events_fields' => array('time', 'volume', 'MWT_rise', 'seconds'),
+                    'events' => array_slice($per, -EVENTS_KEEP)));
+        }
+    }
+    return $m;
+}
+
+// pump_only_power and meter_k from the latest year's sums
+function meter_measurements($days)
+{
+    $m = array();
+    if (!count($days)) return $m;
+    $since = max(array_keys($days)) - FLOW_DAYS * 86400;
+    $n = 0; $se = 0; $sh = 0; $sf = 0; $nc = 0; $first = null; $last = null;
+    foreach ($days as $ts => $d) {
+        if ($ts <= $since || !isset($d['events']['v']) || $d['events']['v'] < EVENTS_VERSION) continue;
+        $e = $d['events'];
+        if ($e['meter']) { $sh += $e['meter'][0]; $sf += $e['meter'][1]; $nc += $e['meter'][2]; }
+        if (!$e['pump']) continue;
+        $n += $e['pump']['n']; $se += $e['pump']['elec'];
+        if ($first === null) $first = $ts;
+        $last = $ts;
+    }
+
+    if ($n >= PUMP_MIN_SAMPLES) $m['pump_only_power'] = measurement(r($se / $n, 1), "W", $n, null, null, $first, $last + 86400, array(
+        'method' => "Mean electricity with the compressor off and the pump circulating ".(PUMP_SETTLE_S / 60)." minutes or more (flow rate at least ".
+            (PUMP_FLOW_SHARE * 100)."% of the day's running mean and ".PUMP_MIN_LPM." l/min), not hot water",
+        'hours' => r($n * 10 / 3600, 1)));
+
+    if ($nc >= METER_MIN_SAMPLES && $sf > 0) {
+        $k = $sh / $sf; $units = "l/min";
+        if ($k > 900 && $k < 1400) { $k /= 1000 / 60; $units = "m³/h"; }
+        $m['meter_k'] = measurement(r($k, 2), "W/(l/min·K)", $nc, null, null, null, null, array(
+            'method' => "Heat / (flow rate × ΔT) in steady space heating (".(METER_STEADY_S / 60)." minutes or more after a start), as pumponly.php: about ".
+                r(CP_WATER * 1000 / 60, 1)." (".(CP_WATER * 1000)." J/L/K ÷ 60) for water if the flow and return feeds are the heat meter's own sensors, lower with glycol",
+            'expected' => r(CP_WATER * 1000 / 60, 2), 'percent' => r(100 * $k / (CP_WATER * 1000 / 60), 1), 'flowrate_units' => $units, 'hours' => r($nc * 10 / 3600, 1)));
+    }
+    return $m;
+}
+
+// Quantile of a sorted array, linear between values
+function quantile($sorted, $p)
+{
+    $n = count($sorted);
+    $x = $p * ($n - 1); $i = (int) floor($x);
+    return $i + 1 < $n ? $sorted[$i] + ($x - $i) * ($sorted[$i + 1] - $sorted[$i]) : $sorted[$n - 1];
+}
+
+function quantile_of($rows, $col, $p)
+{
+    $v = array_column($rows, $col);
+    sort($v);
+    return quantile($v, $p);
 }
 
 // Flow - return ΔT and implied flow rate for each of the coldest days, from the
@@ -1066,7 +1423,7 @@ function load_days($mysqli, $systemid)
         foreach ($row as $k => $v) {
             if ($k == 'system_id' || $k == 'timestamp') continue;
             if ($v === null) $d[$k] = null;
-            else if ($k == 'outsideT_hourly') $d[$k] = json_decode($v, true);
+            else if ($k == 'outsideT_hourly' || $k == 'events') $d[$k] = json_decode($v, true);
             else if ($k == 'flowmap') $d[$k] = json_decode(gzdecode($v), true);
             else $d[$k] = $v * 1;
         }
@@ -1078,7 +1435,7 @@ function load_days($mysqli, $systemid)
 function save_days($mysqli, $systemid, $days)
 {
     $cols = array('data_s', 'heat_kwh', 'outsideT', 'roomT', 'outsideT_hourly', 'space_s', 'space_kwh', 'space_flowT', 'space_outsideT',
-        'heat_max4h', 'heat_max4h_start', 'space_flowT_max4h', 'space_flowT_max4h_start', 'dhw_flag', 'flowmap');
+        'heat_max4h', 'heat_max4h_start', 'space_flowT_max4h', 'space_flowT_max4h_start', 'dhw_flag', 'events', 'flowmap');
     $stmt = $mysqli->prepare("REPLACE INTO measurement_day (system_id, timestamp, `".implode("`,`", $cols)."`) VALUES (".
         implode(",", array_fill(0, count($cols) + 2, "?")).")");
     $mysqli->begin_transaction();
@@ -1086,7 +1443,7 @@ function save_days($mysqli, $systemid, $days)
         $v = array($systemid, $ts);
         foreach ($cols as $c) {
             $x = $d[$c];
-            if ($c == 'outsideT_hourly' && $x !== null) $x = json_encode($x);
+            if (($c == 'outsideT_hourly' || $c == 'events') && $x !== null) $x = json_encode($x);
             else if ($c == 'flowmap' && $x !== null) $x = gzencode(json_encode($x, JSON_FORCE_OBJECT), 6);
             else if (is_float($x) && !is_finite($x)) $x = null;
             $v[] = $x;

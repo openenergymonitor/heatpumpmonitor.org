@@ -274,10 +274,27 @@ Results computed on a dev machine won't reach live system fields.
 - [ ] Implied emitter capacity from the form, and the physical flow
       temperature route
 - [ ] Unit water content field on the heat pump model table
-- [ ] Loop volume in PHP, per-event samples; check against 384, 748, 1088
-      and 2
-- [ ] Data checks: DHW flag, sensor offset, room temp feed, other heat
-      sources
+- [x] Loop volume in PHP, per-event samples (`loop_volume`, events in
+      `measurement_day.events`): 384 21.4 L, 748 5.1 L, 1088 10.6 L on the
+      manual guide's weeks (manual 21.1, 4.1, 10.5 L)
+- [x] Heating system volume from space heating starts (`system_volume`):
+      emitter output fitted from steady running, the rest of each warm-up's
+      heat over its mean water temperature rise. Not checked against a known
+      volume yet
+- [x] Data checks in the nightly scan: pump-only power and heat meter
+      consistency (`pump_only_power`, `meter_k`). Room temp feed and other
+      heat sources from the daily stats
+- [ ] Heat meter sensor offset: dropped for now, not precise enough. Tried
+      the quiet pump-only mean (needs an hour of steady water; few systems
+      have it) and the pump-only flow against the return one loop delay
+      earlier, with the primary loop loss fitted across day means (384 over
+      four weeks −0.05 K, 80% −0.09 to −0.02; 1088 one week −0.05 K). The
+      offsets that matter (0.05–0.1 K) are smaller than the corrections (loop
+      loss about 0.2 K on 384, loop volume choice about 0.1 K), there is no
+      ground truth, and the leave-one-day-out interval looked too narrow. A
+      split-half test across the fleet would be needed before showing it
+- [ ] DHW flag check for reheats the flag misses (no detector yet)
+- [ ] Unit water content per heat pump model (no field or data yet)
 - [ ] Split-half test of the intervals across the fleet
 - [ ] Cards on `system_view.php` (the dashboard System card shows them so far)
 

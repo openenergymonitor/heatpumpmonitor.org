@@ -60,6 +60,12 @@ $schema['measurement_day'] = array(
 
     'dhw_flag'            => array('type' => 'tinyint(1)', 'Null' => true, 'default' => null), // DHW feed used for the split
 
+    // Loop and start events and the pump-only and meter sums behind loop_volume, system_volume,
+    // pump_only_power and meter_k, JSON (see scan_events):
+    // {"loop": [[time, delay s, l/min, L, step K]], "starts": [[time, J, Σ x^1.3 s, MWT rise K, s]],
+    //  "emit": [Σ heat × x^1.3, Σ x^2.6, samples], "room": 1|0}. Null if not scanned for them
+    'events'              => array('type' => 'mediumtext', 'Null' => true, 'default' => null),
+
     // Heat (Wh) from each 10 s sample binned by outside and flow temperature, gzipped JSON:
     // {"ob": bins per K outside, "fb": bins per K flow, "s": {"outside bin,flow bin": Wh}, "w": {...}}
     // for space heating and hot water. Cleared after FLOWMAP_KEEP_DAYS
