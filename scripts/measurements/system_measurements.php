@@ -66,11 +66,14 @@
 //        a curve steeper in the cold than the line would otherwise put it
 //        below what the system already runs at.
 //    dT_coldest_days, flowrate_coldest_days
-//        Space heating flow - return ΔT and flow rate on the same coldest days,
-//        from the daily stats: mean flow and return temperature while space
-//        heating, and flow rate implied as mean heat / (cp × ΔT) rather than
-//        read from the flow meter, whose units differ between systems. Mean of
-//        the days weighted by space heating heat, with the lowest and highest day.
+//        Flow - return ΔT and flow rate on the same coldest days, from the
+//        daily stats, weighted by heat output, all modes: weighted_flowT_minus_returnT,
+//        and flow rate implied as weighted_heat / (cp × that ΔT) rather than
+//        read from the flow meter, whose units differ between systems. Both
+//        are Σ heat × x / Σ heat over the same samples, so at a steady flow rate
+//        the ratio is the flow rate exactly. A day without them falls back to
+//        the space heating time means (mean heat / (cp × mean ΔT)). Mean of the
+//        days weighted by heat, with the lowest and highest day.
 //    loop_volume
 //        Water between the heat meter's return and flow sensors (primary
 //        pipework and the heat pump), from return temperature steps of
@@ -128,7 +131,7 @@ $system_stats = new SystemStats($mysqli, $system);
 require "$dir/../feed_scan/phpfina_reader.php";
 require "$dir/heatloss_fit.php";
 
-const VERSION = 17;                  // 2: flowT_typical_design details.points, 3: no hot water flag fits the colder days,
+const VERSION = 18;                  // 2: flowT_typical_design details.points, 3: no hot water flag fits the colder days,
                                      // 4: flowT_coldest_days replaces the flow temperature fits, 5: 3 coldest days rather than 5,
                                      // 6: flowT_coldest_days is the highest of the days, not the median,
                                      // 7: no settling time after DHW, days ranked by space heating outside temperature,
@@ -142,6 +145,7 @@ const VERSION = 17;                  // 2: flowT_typical_design details.points, 
                                      //     flow at the colder of it and the form's, and no lower than the coldest peak
                                      // 16: loop_volume, system_volume
                                      // 17: pump_only_power, meter_k
+                                     // 18: dT_coldest_days, flowrate_coldest_days heat-weighted, all modes
 const PHPFINA_DIR = "/var/opt/emoncms/phpfina/";
 const TIMEZONE = "Europe/London";
 const FILL_MAX_S = 900;              // forward fill gaps shorter than this, as the myheatpump app
@@ -848,10 +852,12 @@ function derive($system_stats, $systemid, $days, $meta)
             $dTs = array_column($hyd['days'], 'dT');
             $frs = array_column($hyd['days'], 'flowrate');
             $common = array('heat_kw' => r($hyd['heat_kw'], 2), 'cp' => CP_WATER, 'days' => $hyd['days']);
+            $common['weighting'] = $hyd['weighting'];
             $m['dT_coldest_days'] = measurement(r($hyd['dT'], 2), "K", count($dTs), min($dTs), max($dTs), null, null, array(
-                'method' => "Space heating mean flow - return temperature on the coldest days of the latest year (as flowT_coldest_days), from the daily stats; mean of the days weighted by space heating heat, lower and upper the lowest and highest day") + $common);
+                'method' => "Flow - return ΔT weighted by heat output, all modes (weighted_flowT_minus_returnT), on the coldest days of the latest year (as flowT_coldest_days), from the daily stats; ".
+                    "days without it use the space heating time means (see weighting). Mean of the days weighted by heat, lower and upper the lowest and highest day") + $common);
             $m['flowrate_coldest_days'] = measurement(r($hyd['flowrate'], 2), "l/min", count($frs), min($frs), max($frs), null, null, array(
-                'method' => "Space heating flow rate implied as mean heat / (cp × mean ΔT) while space heating, on the same days; mean of the days weighted by space heating heat") + $common);
+                'method' => "Flow rate implied as weighted_heat / (cp × weighted ΔT), heat-weighted, all modes, on the same days (space heating time means where missing); mean of the days weighted by heat") + $common);
         }
     }
 
@@ -975,28 +981,30 @@ function quantile_of($rows, $col, $p)
 function coldest_days_hydraulics($system_stats, $systemid, $cold_days, $days)
 {
     $csv = $system_stats->get_daily($systemid, min($cold_days), max($cold_days) + 86400,
-        "timestamp,space_flowT_mean,space_returnT_mean,space_heat_mean,space_data_length");
+        "timestamp,weighted_flowT_minus_returnT,weighted_heat,weighted_kwh_heat,space_flowT_mean,space_returnT_mean,space_heat_mean,space_data_length");
     if ($csv === false || !is_string($csv)) return null;
-    $list = array(); $w = 0; $wdT = 0; $wfr = 0; $wh = 0;
-    foreach (array_slice(explode("
-", trim($csv)), 1) as $line) {
+    $list = array(); $w = 0; $wdT = 0; $wfr = 0; $wh = 0; $n_heat = 0;
+    foreach (array_slice(explode("\n", trim($csv)), 1) as $line) {
         $p = explode(",", $line);
-        if (count($p) < 5 || !in_array((int) $p[0], $cold_days)) continue;
-        if (!is_numeric($p[1]) || !is_numeric($p[2]) || !is_numeric($p[3]) || !is_numeric($p[4])) continue;
+        if (count($p) < 8 || !in_array((int) $p[0], $cold_days)) continue;
         $ts = (int) $p[0];
-        $dT = (float) $p[1] - (float) $p[2];
-        $heat = (float) $p[3];
-        $secs = (float) $p[4];
-        if ($secs < 3600 || $dT < 0.5 || $heat <= 0) continue;
+        // Heat-weighted, all modes: weighted_heat and ΔT are both Σ heat × x / Σ heat
+        if (is_numeric($p[1]) && is_numeric($p[2]) && is_numeric($p[3]) && $p[1] >= 0.5 && $p[2] > 0 && $p[3] > 0) {
+            $dT = (float) $p[1]; $heat = (float) $p[2]; $kwh = (float) $p[3]; $how = "heat"; $hours = null;
+            $n_heat++;
+        // Else the space heating time means: at a steady flow rate, mean heat = cp × flow × mean ΔT
+        } else if (is_numeric($p[4]) && is_numeric($p[5]) && is_numeric($p[6]) && is_numeric($p[7]) && $p[7] >= 3600 && $p[4] - $p[5] >= 0.5 && $p[6] > 0) {
+            $dT = (float) $p[4] - (float) $p[5]; $heat = (float) $p[6]; $kwh = $heat * (float) $p[7] / 3600000; $how = "time"; $hours = (float) $p[7] / 3600;
+        } else continue;
         $fr = $heat / (CP_WATER * 1000 * $dT) * 60;     // kg/s to l/min, about 1 kg per litre
-        $kwh = $heat * $secs / 3600000;
         $list[] = array('start' => $ts, 'end' => $ts + 86400, 'dT' => r($dT, 2), 'flowrate' => r($fr, 2),
-            'heat_kw' => r($heat / 1000, 2), 'space_kwh' => r($kwh, 1), 'running_h' => r($secs / 3600, 1),
+            'heat_kw' => r($heat / 1000, 2), 'heat_kwh' => r($kwh, 1), 'weighting' => $how, 'running_h' => r($hours, 1),
             'outsideT' => isset($days[$ts]) ? r($days[$ts]['space_outsideT'], 1) : null);
         $w += $kwh; $wdT += $kwh * $dT; $wfr += $kwh * $fr; $wh += $kwh * $heat;
     }
     if (!$list || $w <= 0) return null;
-    return array('dT' => $wdT / $w, 'flowrate' => $wfr / $w, 'heat_kw' => $wh / $w / 1000, 'days' => $list);
+    return array('dT' => $wdT / $w, 'flowrate' => $wfr / $w, 'heat_kw' => $wh / $w / 1000, 'days' => $list,
+        'weighting' => $n_heat == count($list) ? "heat" : ($n_heat ? "mixed" : "time"));
 }
 
 // Heat demand fit (heatloss_fit.php, from the old heat demand explorer) on the daily stats

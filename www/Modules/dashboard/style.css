@@ -312,7 +312,8 @@
 .hp-ms-cold { color: #3a86c0; }
 
 /* Tiles two by two, one column on a phone */
-.hp-ms-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+/* dense: a tile opened full width (Explore) drops to its own row and the next tile fills the gap */
+.hp-ms-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: row dense; gap: 12px; }
 .hp-ms-grid + .hp-ms-grid, .hp-ms-section + .hp-ms-grid { margin-top: 22px; }
 @container app (max-width: 767.98px) { .hp-ms-grid { grid-template-columns: minmax(0, 1fr); } }
 .hp-ms-grid .hp-sys-feature .hp-sys-fact { font-size: 13px; }
@@ -334,7 +335,14 @@
 .hp-ms-info:focus-visible { outline: 2px solid var(--ec-primary-darker, #3a86c0); outline-offset: 1px; }
 /* A bigger tap target on touch screens */
 @media (hover: none) { .hp-ms-info { width: 28px; height: 28px; margin: -5px -5px -5px 0; font-size: 14px; } }
-.hp-ms-popover { --bs-popover-max-width: 300px; --bs-popover-font-size: 12px; --bs-popover-body-padding-y: 8px; --bs-popover-body-padding-x: 10px; }
+.hp-ms-popover { --bs-popover-max-width: 320px; --bs-popover-font-size: 12px; --bs-popover-body-padding-y: 10px; --bs-popover-body-padding-x: 12px; line-height: 1.45; }
+.hp-ms-popover p { margin: 0 0 8px; }
+.hp-ms-popover p:last-child { margin-bottom: 0; }
+.hp-ms-popover .hp-ms-pop-lead { font-size: 13px; color: var(--bs-emphasis-color); }
+.hp-ms-popover h6 {
+  margin: 0 0 1px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--bs-secondary-color);
+}
 
 /* Volumes: the heating system and primary loop side by side in one card */
 .hp-ms-vol { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
@@ -371,9 +379,10 @@
   font-size: 12px; line-height: 1.4; color: var(--bs-body-color); background: var(--bs-body-bg);
   border: 1px solid var(--bs-border-color); box-shadow: 0 2px 8px rgba(0,0,0,0.15);
 }
-.hp-ms-map-result { margin-top: 8px; font-size: 13px; }
-.hp-ms-map-result .hp-sys-badge { margin-right: 4px; }
-.hp-ms-map-block { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+/* A figure beside a subhead, in normal case */
+.hp-ms-subhead-value { margin-left: 10px; font-size: 13px; font-weight: normal; letter-spacing: 0; text-transform: none; color: var(--bs-body-color); }
+.hp-ms-map-block { margin-top: 14px; }
+.hp-ms-map-block .hp-hd-head { margin-top: 0; margin-bottom: 8px; }
 
 /* Heat demand tool in the Sizing tile: compact chart, Explore spans the card */
 .hp-ms-grid > .is-wide { grid-column: 1 / -1; }
@@ -421,8 +430,7 @@
 .hp-ms-check-value { display: flex; flex-direction: column; align-items: flex-end; font-size: 13px; font-weight: 600; white-space: nowrap; }
 
 /* Flow rate and ΔT tile */
-.hp-sys-scale.is-flowrate, .hp-sys-scale.is-dT { background: rgba(var(--bs-body-color-rgb), 0.08); }
-.hp-sys-scale.is-dT { margin-top: 56px; }
+.hp-sys-scale.is-flowrate { background: rgba(var(--bs-body-color-rgb), 0.08); }
 .hp-sys-scale-dot.is-flowrate { background: #3a86c0; }
 .hp-ms-rated { position: absolute; top: 0; bottom: 0; border-radius: 5px; background: rgba(58,134,192,0.28); }
 
@@ -430,14 +438,7 @@
 
 /* Efficiency: % of Carnot rows, level bar */
 .hp-ms-eff-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 7px 0; border-top: 1px solid var(--border); }
-.hp-ms-eff-row:first-of-type { border-top: 0; }
-/* % of Carnot spans the card: its rows in two columns, one on a phone */
-.hp-ms-eff-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
-.hp-ms-eff-rows > .hp-ms-eff-row:nth-child(2) { border-top: 0; }
-@container app (max-width: 767.98px) {
-  .hp-ms-eff-rows { grid-template-columns: minmax(0, 1fr); }
-  .hp-ms-eff-rows > .hp-ms-eff-row:nth-child(2) { border-top: 1px solid var(--border); }
-}
+.hp-ms-eff-row:first-of-type, .hp-sys-feature-head + .hp-ms-eff-row { border-top: 0; }
 .hp-ms-range-mid { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: rgba(var(--bs-body-color-rgb), 0.55); }
 .hp-sys-scale-dot.is-cop { background: var(--ec-primary-darker); }
 .hp-sys-scale-peak.is-mid { background: rgba(var(--bs-body-color-rgb), 0.55); }

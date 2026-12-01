@@ -856,6 +856,24 @@ function hp_open_measured_heat(start, end, kw) {
         { category: "combined", key: "heatpump_heat", col: "kwh", title: title }]);
 }
 
+// A day behind the measured flow rate and ΔT. Heat-weighted days (the nightly
+// measurement from the daily stats' weighted fields, all modes): the stats at
+// combined with the weighted flow and return temperatures and weighted heat
+// highlighted, as weighted ΔT = weighted flow - weighted return, and flow rate =
+// weighted heat ÷ (cp × weighted ΔT). Days from the space heating time means:
+// the same three cells in the mean column at space heating.
+function hp_open_measured_hydraulics(start, end, dT, flowrate, heat_kw, weighting) {
+    var heat_w = weighting != "time", category = heat_w ? "combined" : "space_heating", col = heat_w ? "weighted" : "mean";
+    var how = heat_w ? "weighted by heat output, all modes" : "time mean while space heating";
+    var note = ". Worked out nightly from the daily stats, so it can differ slightly";
+    var cells = [
+        { category: category, key: "heatpump_flowT", col: col, title: "Flow temperature, " + how + ". Flow − return is the " + dT.toFixed(1) + " K ΔT on the Measurements card" + note },
+        { category: category, key: "heatpump_returnT", col: col, title: "Return temperature, " + how + ". Flow − return is the " + dT.toFixed(1) + " K ΔT on the Measurements card" + note },
+        { category: category, key: "heatpump_heat", col: col, title: "Heat output, " + how + ": " + heat_kw.toFixed(2) + " kW. Flow rate = " + (heat_kw * 1000).toFixed(0) +
+            " W ÷ (4150 J/L/K × " + dT.toFixed(2) + " K) × 60 = " + flowrate.toFixed(1) + " l/min on the Measurements card" + note }];
+    hp_open_measured(start, end, category, cells);
+}
+
 document.getElementById('placeholder').addEventListener("plotselected", function (event) {
     var ranges = event.detail[0];
     var start = ranges.xaxis.from;

@@ -250,17 +250,25 @@ function heatdemand_html() {
     var esc = hp_sys.esc, d = heatdemand_data, s = heatdemand_state;
     heatdemand_settings();
     var ready = d && d.rows;
-    var head = '<div class="hp-ms-subhead hp-hd-head"><span>Heat demand</span>' + (ready ?
+    // Closed: the heading, the nightly estimate at design and Explore. Open: the
+    // chart, results and controls
+    var est = hp_sys.mv("heat_loss_design"), est_html = "";
+    if (est) {
+        var ed = est.details || {};
+        est_html = '<span class="hp-ms-subhead-value" title="Nightly fit of every day' + (ed.extrapolated ? ', extrapolated beyond the coldest day' : '') + '">' +
+            '<b>' + hp_sys.fmt(est.value, 1) + ' kW</b>' + (hp_sys.has(ed.design_outsideT) ? ' at ' + hp_sys.fmt(ed.design_outsideT, 1) + '°C' : ' at design') + '</span>';
+    }
+    var head = '<div class="hp-ms-subhead hp-hd-head"><span>Heat demand tool' + est_html + '</span>' +
         '<div class="btn-group app-segmented"><button type="button" class="btn' + (s.open ? ' active' : '') + '" data-hd-toggle aria-expanded="' + s.open + '" title="' +
-        (s.open ? 'Back to the simple view' : 'Change the period, heat and design conditions, and split by year') + '"><i class="bi bi-arrows-angle-' +
-        (s.open ? 'contract' : 'expand') + '"></i> <span>' + (s.open ? 'Simple' : 'Explore') + '</span></button></div>' : '') + '</div>';
+        (s.open ? 'Close the chart' : 'Daily heat against temperature, with the period, heat and design conditions to change') + '"><i class="bi bi-arrows-angle-' +
+        (s.open ? 'contract' : 'expand') + '"></i> <span>' + (s.open ? 'Close' : 'Explore') + '</span></button></div></div>';
+    if (!s.open) return '<div class="hp-hd" id="hp-hd">' + head + '</div>';
     if (!d || d.loading) return '<div class="hp-hd">' + head + '<span class="hp-ms-fine">Loading the daily data…</span></div>';
     if (d.message) return '<div class="hp-hd">' + head + '<span class="hp-ms-fine">' + esc(d.message) + '</span></div>';
 
     var h = '<div class="hp-hd" id="hp-hd">' + head +
         '<div id="hp-hd-plot" class="hp-hd-plot' + (s.open ? ' is-open' : '') + '" role="img" aria-label="Daily heat output against inside - outside temperature difference"></div>' +
         '<div id="hp-hd-design" class="hp-hd-design"></div><div id="hp-hd-result" class="hp-hd-result"></div>';
-    if (!s.open) return h + '<span class="hp-ms-fine">Each point is a day, every year. Click one to open it</span></div>';
 
     function input(key, label, unit, step, title) {
         return '<div class="input-group input-group-sm w-auto" title="' + esc(title) + '"><span class="input-group-text">' + label + '</span>' +
@@ -289,7 +297,7 @@ function heatdemand_html() {
     h += '<div id="hp-hd-info" class="hp-hd-info"' + (s.info ? '' : ' hidden') + '>' +
         '<p class="mb-1">Each point is one day: mean heat output against mean room minus outside temperature. Hover over a point for details, click to open the power view for that day. The slope of the fit line is the heat loss in W/K.</p>' +
         '<ul class="mb-0 ps-3">' +
-        '<li><b>Simple view:</b> every day of every year with the nightly fit, the same as the Estimated value on the sizing bar. Explore fits the days here with these controls, so the figures can differ a little.</li>' +
+        '<li><b>Estimated on the sizing bar:</b> the nightly fit of every day of every year. This chart fits the days here with these controls, so the figures can differ a little.</li>' +
         '<li><b>Days:</b> at least 18 hours of data, with a flow or return temperature and an outside temperature, as the nightly fit.</li>' +
         '<li><b>Fit:</b> the balance point is where the fit line reaches zero heat. Days below the balance point are mostly water heating and standby, so the fit excludes them and refits until the balance point settles. Days more than 2.5 standard errors from the line are also excluded.</li>' +
         '<li><b>Heat:</b> All is every mode less cooling. It includes water heating: for a typical 100 m² house that is similar to the reduction from internal gains, so All is often a good approximation of the building heat loss. Space heating gives a lower figure.</li>' +

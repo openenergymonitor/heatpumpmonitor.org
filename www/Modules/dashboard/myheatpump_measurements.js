@@ -29,8 +29,9 @@ var MEASUREMENTS_FLEET = {
     pump_only_power: { fleet: [17, 37], scale: [0, 60] }
 };
 
-// Page state for the card: pipe size for the length
-var hp_ms_state = { pipe: 28 };
+// Page state for the card: pipe size for the length, and whether the flow
+// temperature map is shown in its tile (Explore)
+var hp_ms_state = { pipe: 28, map_open: false };
 
 function measurements_card_render() {
     var m = window.system_meta;
@@ -59,9 +60,16 @@ function measurements_card_render() {
     function unit(u) { return '<span class="hp-sys-unit">' + u + '</span>'; }
     function signed(v, dp) { return (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(dp); }
     // An (i) button whose text shows on hover, or on tap on a touch screen
-    // (hp_ms_info, below the card)
-    function info(text) {
-        return text ? '<button type="button" class="hp-ms-info" aria-label="About this" data-info="' + esc(text) + '"><i class="bi bi-info-circle"></i></button>' : '';
+    // (hp_ms_info, below the card). The text is HTML, built with about()
+    function info(html) {
+        return html ? '<button type="button" class="hp-ms-info" aria-label="About this" data-info="' + esc(html) + '"><i class="bi bi-info-circle"></i></button>' : '';
+    }
+    // Info text: a lead sentence, then sections as [heading, text] pairs;
+    // a section with no text is left out. Values from the form go through esc()
+    function about(lead, sections) {
+        return '<p class="hp-ms-pop-lead">' + lead + '</p>' + (sections || []).map(function (s) {
+            return s && s[1] ? '<h6>' + s[0] + '</h6><p>' + s[1] + '</p>' : '';
+        }).join('');
     }
     // A tile: label (with an info text), headline value and the body below
     function tile(label, value_html, value_class, body, is_preview, extra_class, info_text) {
@@ -239,14 +247,6 @@ function measurements_card_render() {
                 ' on ' + esc(date(peak.start_time, true));
             if (!c.dhw_split) note += '<br>No hot water flag: may include cylinder reheats';
         }
-        // Inferred from the flow map: the flow temperature it runs at, moved to the design outside temperature
-        var inf = mv("flowT_design_inferred");
-        if (inf) {
-            var idt = inf.details || {}, bands = idt.bands || [];
-            // With more than one band run in the cold, the value is the highest: listed on hover
-            var bands_title = bands.length > 1 ? ' title="Highest of ' + bands.map(function (b) { return fmt(b.flowT, 1) + '°'; }).join(', ') + ' run in the cold"' : '';
-            note += '<br>Inferred from the map: <b' + bands_title + '>' + fmt(inf.value, 1) + '°C</b> at ' + fmt(idt.design_outsideT, 1) + '°C outside';
-        }
         var head = meas || design;
         return '<div class="hp-sys-feature">' +
             '<div class="hp-sys-feature-head"><span class="app-live-label">Flow temperature</span>' +
@@ -280,26 +280,15 @@ function measurements_card_render() {
         bar += '<div class="hp-sys-scale-end is-lo">' + lo + '°</div><div class="hp-sys-scale-end is-hi">' + hi + '°</div></div>';
 
         var years = det.blocks && det.blocks.length ? det.blocks.length : null;
-        var note = (t990 !== null ? '99.0%: <b>' + fmt(t990, 1) + '°C</b>' : '') +
-            (years ? (t990 !== null ? ', over ' : 'Over ') + years + ' complete year' + (years > 1 ? 's' : '') : '') + (t990 !== null || years ? '. ' : '');
-        if (design !== null) {
-            var d = t996 - design;
-            note += 'The form\'s design temperature is <b>' + fmt(Math.abs(d), 1) + ' K ' + (d > 0 ? 'colder' : 'milder') + '</b>.';
-        }
-        if (ch) note += '<br>Coldest hour: ' + period(ch.start, ch.end, '<b>' + fmt(ch.outsideT, 1) + '°C</b>', date(ch.start, true)) + ' on ' + esc(date(ch.start, true));
-        // Each complete year, newest first
-        if (years) {
-            note += '<div class="hp-sys-chips">';
-            det.blocks.forEach(function (b) {
-                var y = new Date(b.start * 1000).getFullYear() + "–" + String(new Date(b.end * 1000).getFullYear()).slice(2);
-                note += '<span class="hp-sys-badge" title="' + esc(b.hours + " hours, " + fmt(100 * b.coverage, 1) + "% coverage, coldest hour " + b.min + " °C") + '">' + y +
-                    ' · ' + fmt(b.t996, 1) + '° <span class="hp-sys-badge-sub">' + fmt(b.t990, 1) + '° at 99%</span></span>';
-            });
-            note += '</div>';
-        }
+        var note = '';
+        if (ch) note += 'Coldest hour: ' + period(ch.start, ch.end, '<b>' + fmt(ch.outsideT, 1) + '°C</b>', date(ch.start, true)) + ' on ' + esc(date(ch.start, true));
         return tile("Outside design temperature", fmt(t996, 1) + unit("°C 99.6%"), "hp-ms-cold", bar + '<div class="hp-sys-feature-note">' + note + '</div>', false, "",
-            "Hourly outside temperature is colder than the 99.6% figure for 35 hours a year, and than the 99.0% figure for 88 hours, over each complete year of data. " +
-            "From the weather service feed, not a sensor at the house.");
+            about("The outside temperature the heating should be designed for, from this location's own weather.", [
+                ["99.6%", "Hourly outside temperature is colder than this for <b>35 hours a year</b>." +
+                    (t990 !== null ? " The 99.0% figure, <b>" + fmt(t990, 1) + "°C</b>, for 88 hours." : "")],
+                ["Data", "From the weather service feed, not a sensor at the house" +
+                    (years ? ", over " + years + " complete year" + (years > 1 ? "s" : "") : "") + "."]
+            ]));
     }
 
     // -- Emitter capacity: measured at ΔT50 against what the form implies ------
@@ -358,9 +347,12 @@ function measurements_card_render() {
         note += ' <a href="' + path + 'emitter?id=' + config.id + '" target="_blank" rel="noopener">Emitter explorer</a>';
         return tile("Emitter capacity", fmt(e.value, 1) + unit("kW at ΔT50"), "text-hp-heat",
             dist + '<div class="hp-sys-feature-note">' + note + '</div>', false, "",
-            "Emitter output at a 50 K mean water to room difference, from " + e.samples + " steady running periods weighted by heat" +
-            (e.lower !== null ? " (80% of heat: " + fmt(e.lower, 1) + "–" + fmt(e.upper, 1) + " kW)" : "") + ". " +
-            "Exponent " + n + " assumed (radiators; underfloor heating is nearer 1.1). The form's figure assumes " + EMITTER_DT + " K flow − return and a " + ROOM + "°C room.");
+            about("How much heat the emitters give out at a <b>50 K</b> mean water to room difference, the usual radiator rating.", [
+                ["Measured", "From " + e.samples + " steady running periods, weighted by heat." +
+                    (e.lower !== null ? " 80% of the heat falls within <b>" + fmt(e.lower, 1) + "–" + fmt(e.upper, 1) + " kW</b>." : "")],
+                ["Assumed", "Exponent " + n + " (radiators; underfloor heating is nearer 1.1)."],
+                ["Form figure", "Worked out from the form's design heat and flow temperature, with " + EMITTER_DT + " K flow − return and a " + ROOM + "°C room."]
+            ]));
     }
 
     // -- Flow rate and flow - return ΔT: measured on the coldest days against design
@@ -387,42 +379,32 @@ function measurements_card_render() {
         }
         bar += '<div class="hp-sys-scale-end is-lo">0</div><div class="hp-sys-scale-end is-hi">' + hi + ' l/min</div></div>';
 
-        // ΔT bar, 0 to 10 K: measured dot and day range, assumed design ΔT
-        var dhi = Math.max(10, Math.ceil((dt.upper || dt.value) + 1));
-        var dbar = '<div class="hp-sys-scale is-dT">';
-        if (dt.lower !== null && dt.upper !== null && dt.upper > dt.lower)
-            dbar += '<div class="hp-sys-scale-band" style="left:' + pct(dt.lower, 0, dhi) + '%;width:' + (pct(dt.upper, 0, dhi) - pct(dt.lower, 0, dhi)) + '%"></div>';
-        dbar += '<div class="hp-sys-scale-dot is-flowrate" style="left:' + pct(dt.value, 0, dhi) + '%"></div>';
-        dbar += '<div class="hp-sys-scale-tag is-below" style="left:' + pct(dt.value, 0, dhi) + '%">Measured ΔT ' + fmt(dt.value, 1) + ' K</div>';
-        dbar += '<div class="hp-sys-scale-tick" style="left:' + pct(DESIGN_DT, 0, dhi) + '%"></div>';
-        dbar += '<div class="hp-sys-scale-tag is-above" style="left:' + pct(DESIGN_DT, 0, dhi) + '%" title="The form has no design ΔT">Design ' + DESIGN_DT + ' K</div>';
-        dbar += '<div class="hp-sys-scale-end is-lo">0</div><div class="hp-sys-scale-end is-hi">' + dhi + ' K</div></div>';
-
-        var note = (f.source == "coldest" ? 'Coldest 3 days' : 'Last 365 days') + ', space heating: ' + fmt(fr.details.heat_kw, 1) + ' kW at ' + fmt(dt.value, 1) + ' K flow − return.';
-        if (need) {
-            var carry = fr.value / 60 * CP_FLOW * DESIGN_DT;
-            note += '<br>At ' + DESIGN_DT + ' K it carries <b>' + fmt(carry, 1) + ' kW</b>; ' + fmt(q_design, 1) + ' kW at design needs <b>' + fmt(need, 1) + ' l/min</b>.';
-        }
+        var note = '';
         // A wider ΔT than designed lowers the mean water temperature for the same flow
-        if (dt.value > DESIGN_DT + 0.5) note += '<br>The wider ΔT puts mean water ' + fmt((dt.value - DESIGN_DT) / 2, 1) + ' K lower for the same flow temperature.';
-        if (rmin && rmax) {
-            var where = fr.value < rmin ? 'below the rated range' : fr.value > rmax * 0.97 ? 'at the top of the rated range' : 'within the rated range';
-            note += ' ' + (fr.value > rmax * 0.97 || fr.value < rmin ? '<b>' : '') + where.charAt(0).toUpperCase() + where.slice(1) + (fr.value > rmax * 0.97 || fr.value < rmin ? '</b>' : '') +
-                ' (' + rmin + '–' + rmax + ' l/min).';
-        }
+        if (dt.value > DESIGN_DT + 0.5) note += (note ? ' ' : '') + 'The wider ΔT puts mean water ' + fmt((dt.value - DESIGN_DT) / 2, 1) + ' K lower for the same flow temperature.';
+        // The rated range is shaded on the bar: only said when outside it or at the top
+        if (rmin && rmax && (fr.value < rmin || fr.value > rmax * 0.97))
+            note += (note ? '<br>' : '') + '<b>' + (fr.value < rmin ? 'Below' : 'At the top of') + ' the rated range</b> (' + rmin + '–' + rmax + ' l/min).';
         if (fr.details.days && fr.details.days.length) {
             note += '<div class="hp-sys-chips">';
             fr.details.days.forEach(function (d) {
-                note += period(d.start, d.end, '<span class="hp-sys-badge">' + chip_date(d.start) + ' · ' + fmt(d.flowrate, 1) + ' l/min · ' + fmt(d.dT, 1) + ' K' +
-                    ' <span class="hp-sys-badge-sub">' + fmt(d.heat_kw, 1) + ' kW</span></span>', date(d.start) + ', ' + d.outsideT + ' °C outside' + (d.running_h ? ', ' + d.running_h + ' h space heating' : ''));
+                note += period(d.start, d.end, '<span class="hp-sys-badge">' + chip_date(d.start) + ' · ' + fmt(d.flowrate, 1) + ' l/min · ' + fmt(d.dT, 1) + ' K</span>',
+                    date(d.start) + ', ' + d.outsideT + ' °C outside. Open with the ' + (d.weighting == "time" ? 'space heating mean' : 'heat-weighted') + ' flow, return and heat highlighted',
+                    { dt: d.dT, flowrate: d.flowrate, hkw: d.heat_kw, weighting: d.weighting || "heat" });
             });
             note += '</div>';
         }
         return tile("Flow rate and ΔT", fmt(fr.value, 1) + unit("l/min, " + fmt(dt.value, 1) + " K"), "text-hp-flow",
-            bar + dbar + '<div class="hp-sys-feature-note">' + note + '</div>', false, "",
-            "Space heating flow rate worked out as heat ÷ (cp × ΔT) from the daily stats, not read from the flow meter, whose units differ between systems" +
-            (has(m.hydraulic_separation) && !/^(none|no)/i.test(m.hydraulic_separation) ? ". With hydraulic separation this is the heat pump side; the emitter side can differ" : "") +
-            ". The form has no design ΔT, so " + DESIGN_DT + " K is assumed.");
+            bar + '<div class="hp-sys-feature-note">' + note + '</div>', false, "",
+            about("Flow rate and the flow − return difference (ΔT) when it is cold.", [
+                ["Measured", (f.source == "coldest" ? (fr.details.weighting == "time" ? "Space heating on the 3 coldest days, time means while running" :
+                    "The 3 coldest days, weighted by heat output (all modes, hot water included)") : "Space heating over the last 365 days") + ": <b>" +
+                    fmt(dt.value, 1) + " K</b> flow − return" + (dt.lower !== null && dt.upper !== null && dt.upper > dt.lower ? " (days " + fmt(dt.lower, 1) + "–" + fmt(dt.upper, 1) + " K)" : "") + "."],
+                ["Flow rate", "Worked out as heat ÷ (cp × ΔT) from the daily stats, both weighted the same way. Not read from the flow meter, whose units differ between systems." +
+                    (has(m.hydraulic_separation) && !/^(none|no)/i.test(m.hydraulic_separation) ? " With hydraulic separation this is the heat pump side; the emitter side can differ." : "")],
+                ["Design", "The form has no design ΔT, so " + DESIGN_DT + " K is assumed."],
+                ["On the bar", rmin && rmax ? "Shaded: the rated range for this model, " + rmin + "–" + rmax + " l/min." : ""]
+            ]));
     }
 
     // -- Efficiency ------------------------------------------------------------
@@ -445,15 +427,18 @@ function measurements_card_render() {
         var f = MEASUREMENTS_FLEET.prc_carnot.p, cop = heat / elec, ideal = heat / carnot_elec;
         var flowT = num(t.weighted_flowT), outT = num(t.weighted_outsideT);
         var rows = '<div class="hp-ms-eff-row"><div><div class="hp-ms-check-label">Against the ideal' +
-            info('COP as a share of the ideal (Carnot) COP at the same flow and outside temperatures, weighted by heat output, over the last 365 days. ' +
-                'The ideal uses flow + 2 K and outside − 6 K. Taking out the temperatures shows how well the heat pump turns lift into heat. ' +
-                'Shaded: the middle 80% of ' + MEASUREMENTS_FLEET.prc_carnot.n + ' systems; line: the median.') + '</div>' +
+            info(about('COP as a share of the ideal (Carnot) COP at the same flow and outside temperatures. ' +
+                'Taking the temperatures out shows how well the heat pump turns lift into heat.', [
+                ['Measured', 'Weighted by heat output, over the last 365 days.'],
+                ['Ideal COP', 'Uses flow + 2 K and outside − 6 K, for the temperatures the refrigerant works at.'],
+                ['On the bar', 'Shaded: the middle 80% of ' + MEASUREMENTS_FLEET.prc_carnot.n + ' systems. Line: the median.']
+            ])) + '</div>' +
             '<div class="hp-ms-check-note">COP ' + cop.toFixed(2) + ' of an ideal ' + ideal.toFixed(1) +
             (flowT !== null && outT !== null ? ' at ' + fmt(flowT, 1) + '°C flow, ' + fmt(outT, 1) + '°C outside' : '') + '</div></div>' +
             '<div class="hp-ms-check-value"><span>' + prc.toFixed(1) + unit("%") + '</span>' +
             range_bar(prc, [f[0], f[2], f[1]], [25, 65], "%") + '</div></div>';
         rows += level_row();
-        return tile("% of Carnot", prc.toFixed(1) + unit("%"), "text-hp-cop", '<div class="hp-ms-eff-rows">' + rows + '</div>', false, "is-wide");
+        return tile("% of Carnot", prc.toFixed(1) + unit("%"), "text-hp-cop", rows);
     }
 
     // Level against the datasheet, the fourth row of the % of Carnot tile:
@@ -467,9 +452,11 @@ function measurements_card_render() {
         var make = [m.hp_manufacturer, m.hp_model].filter(has).join(" ") || "this heat pump";
         var from_eps = L && L.value;
         var label = '<div class="hp-ms-check-label">Against the datasheet' +
-            info('COP ÷ the Arotherm+ datasheet COP at the same flow and outside temperatures and output, in steady space heating (30–70 rps, flow 25–45°C)' +
-                (!arotherm ? '. For ' + make + ' it is a common benchmark, like % of Carnot' : '') + '. It shows the gap, not its cause. ' +
-                'Shaded: the middle 80% of ' + F.level.n + ' Arotherm+ systems; line: the median.') + '</div>';
+            info(about('COP ÷ the Arotherm+ datasheet COP at the same flow and outside temperatures and output. It shows the gap, not its cause.', [
+                ['Measured', 'Steady space heating only: 30–70 rps, flow 25–45°C.'],
+                ['Other makes', !arotherm ? 'For ' + esc(make) + ' the Arotherm+ datasheet is a common benchmark, like % of Carnot.' : ''],
+                ['On the bar', 'Shaded: the middle 80% of ' + F.level.n + ' Arotherm+ systems. Line: the median.']
+            ])) + '</div>';
         if (!from_eps) return '<div class="hp-ms-eff-row"><div>' + label +
             '<div class="hp-ms-check-note">' + (L && L.message ? esc(L.message) : 'Loading the steady running episodes…') + '</div></div>' +
             '<div class="hp-ms-check-value"><span>–</span></div></div>';
@@ -481,45 +468,35 @@ function measurements_card_render() {
             range_bar(v, [fl[0], fl[2], fl[1]], [0.7, 1.1], "") + '</div></div>';
     }
 
-    // -- Heat loss: the nightly fit behind the Sizing tile's estimate ---------
-    function heatloss() {
-        var hd = mv("heat_loss_design"), hdm = mv("heat_loss_design_measured"), htc = mv("heat_loss_htc"), base = mv("heat_loss_base_dT");
-        if (!htc) return "";
-        var b = '';
-        if (hd) {
-            var at = hd.details && has(hd.details.design_outsideT) ? " at " + fmt(hd.details.design_outsideT, 1) + "°C" : " at design";
-            var ci = hd.details && hd.details.ci80 ? " ±" + fmt(hd.details.ci80, 2) : "";
-            b += fact_html("Heat demand" + at, fmt(hd.value, 2) + unit("kW" + ci));
-        }
-        if (hdm && (!hd || hd.details.design_outsideT_source != "measured")) b += fact_html("At the measured 99.6%", fmt(hdm.value, 2) + unit("kW"));
-        if (base) b += fact_html("Balance point", fmt(base.value, 1) + unit("K"));
-        if (hd && num(m.floor_area)) b += fact_html("Per floor area", fmt(1000 * hd.value / m.floor_area, 0) +
-            unit("W/m²" + (num(m.heat_loss) ? ", form " + fmt(1000 * m.heat_loss / m.floor_area, 0) : "")));
-        return tile("Heat loss", fmt(htc.value, 0) + unit("W/K"), "text-hp-heat", b, false, "",
-            "Heat transfer coefficient: the slope of daily heat against inside − outside temperature, over " + htc.samples + " days. " +
-            "Balance point: the temperature difference where internal and solar gains cover the heat loss. ± is the 80% confidence interval of the fit at design.");
-    }
-
     // -- Flow temperature against outside temperature, weighted by heat --------
     // The map, shown in the Flow temperature tile under the coldest days
     function flowmap() {
         var map = flowmap_build(mv);
         if (!map) return "";
-        var det = map.fit, res = "";
-        if (det) {
-            // Kind of control from the slope, then the fitted line at each end
-            var kind = det.b <= -0.3 ? ["is-good", "bi-thermometer-half", "Weather compensation", ""] :
-                det.b <= -0.1 ? ["", "bi-thermometer-half", "Gentle slope", "A shallow weather compensation curve, or a fixed flow temperature with room temperature control"] :
-                ["", "bi-dash-lg", "Fixed flow temperature", "A fixed flow temperature or room thermostat control"];
-            res = '<span class="hp-sys-badge ' + kind[0] + '"' + (kind[3] ? ' title="' + esc(kind[3]) + '"' : '') + '><i class="bi ' + kind[1] + '"></i>' + kind[2] + '</span>';
-            if (det.b <= -0.1) res += ' <b>' + fmt(det.a + det.b * det.x_lo, 1) + '°</b> at ' + fmt(det.x_lo, 0) + '°C to <b>' +
-                fmt(det.a + det.b * det.x_hi, 1) + '°</b> at ' + fmt(det.x_hi, 0) + '°C, ' + Math.round(100 * det.within) + '% of heat within ±2 K';
+        // Design flow temperature inferred from the map, beside its heading. With
+        // more than one band run in the cold, the value is the highest: listed on hover
+        var inf = mv("flowT_design_inferred"), inf_html = "";
+        if (inf) {
+            var idt = inf.details || {}, bands = idt.bands || [];
+            inf_html = '<span class="hp-ms-subhead-value"' + (bands.length > 1 ? ' title="Highest of ' + bands.map(function (b) { return fmt(b.flowT, 1) + '°'; }).join(', ') + ' run in the cold"' : '') + '>' +
+                '<b>' + fmt(inf.value, 1) + '°C</b> at ' + fmt(idt.design_outsideT, 1) + '°C</span>';
         }
-        return '<div class="hp-ms-map-block"><div class="hp-ms-map-top">' +
-            '<div class="hp-ms-map-legend" title="Colour is scaled within each outside temperature; the bars above show each one\'s heat"><span>Less</span><span class="hp-ms-map-ramp"></span><span>More heat at each outside temperature</span></div></div>' +
-            '<div id="hp-ms-map" class="hp-ms-map"><canvas role="img" aria-label="Space heating delivered at each flow and outside temperature"></canvas><div class="hp-ms-tip" hidden></div></div>' +
-            (res ? '<div class="hp-ms-map-result">' + res + '</div>' : '') +
-            '<span class="hp-ms-fine">Space heating below ' + FLOWMAP_MAX_OUTSIDE + '°C outside from 10 s data, ' + map.n + ' days in the last year</span></div>';
+        // Collapsed: the heading with Explore; open: the map too
+        var open = hp_ms_state.map_open;
+        var head = '<div class="hp-ms-subhead hp-hd-head"><span>Flow temperature map' +
+            info(about('Space heating delivered at each flow and outside temperature.', [
+                ['Data', '10 s data below ' + FLOWMAP_MAX_OUTSIDE + '°C outside, ' + map.n + ' days in the last year.'],
+                ['Reading the map', 'Colour is scaled within each outside temperature; the bars above show the heat at each. ' +
+                    'Dots: the most common flow temperature at each outside temperature.'],
+                ['Beside the heading', inf ? 'The design flow temperature the dots point to: followed along a line through them to the design outside temperature.' : '']
+            ])) +
+            inf_html + '</span><div class="btn-group app-segmented"><button type="button" class="btn' + (open ? ' active' : '') + '" data-ms-map-toggle aria-expanded="' + open + '" title="' +
+            (open ? 'Close the map' : 'Show the map of flow against outside temperature') + '"><i class="bi bi-arrows-angle-' + (open ? 'contract' : 'expand') + '"></i> <span>' +
+            (open ? 'Close' : 'Explore') + '</span></button></div></div>';
+        if (!open) return '<div class="hp-ms-map-block is-closed">' + head + '</div>';
+        return '<div class="hp-ms-map-block">' + head + '<div class="hp-ms-map-top">' +
+            '<div class="hp-ms-map-legend"><span>Less</span><span class="hp-ms-map-ramp"></span><span>More heat at each outside temperature</span></div></div>' +
+            '<div id="hp-ms-map" class="hp-ms-map"><canvas role="img" aria-label="Space heating delivered at each flow and outside temperature"></canvas><div class="hp-ms-tip" hidden></div></div></div>';
     }
 
     // -- Volumes: the heating system and the primary loop, one card ---------
@@ -554,9 +531,13 @@ function measurements_card_render() {
             if (num(m.hp_output)) b += fact_html("Per kW of heat pump", fmt(sv.value / m.hp_output, 0) + unit("L/kW"));
             if (m.volumiser) b += fact_html("Volumiser", "Yes");
             parts += part("Heating system", sv, 0, 1,
-                "The heat that went into warming the water in the first half hour of " + sv.samples + " space heating starts in the last year, less the emitters' output " +
-                "(fitted from steady running" + (sd.room == "assumed" ? ", room " + (sd.room_temperature || 20) + "°C assumed" : "") + "), ÷ the rise in mean water temperature. " +
-                "Radiator and heat pump metal warm up too, so it reads a little above the water volume. Dots: each start (the latest 200); shaded: the middle 80%.", b);
+                about("The water in the heating system, from how quickly it warms when heating starts.", [
+                    ["Method", "The heat that went into warming the water in the first half hour of " + sv.samples + " space heating starts in the last year, " +
+                        "less the emitters' output (fitted from steady running" + (sd.room == "assumed" ? ", room " + (sd.room_temperature || 20) + "°C assumed" : "") + "), " +
+                        "÷ the rise in mean water temperature."],
+                    ["Accuracy", "Radiator and heat pump metal warm up too, so it reads a little above the water volume."],
+                    ["On the bar", "Dots: each start (the latest 200). Shaded: the middle 80%."]
+                ]), b);
         }
         if (vol) {
             var d = vol.details || {}, unit_w = pv("unit_water_content");
@@ -575,9 +556,12 @@ function measurements_card_render() {
                 b += '<div class="hp-sys-flag"><i class="bi bi-info-circle"></i>Hydraulic separation on the form (' + esc(m.hydraulic_separation) + '): included if it is between the meter and the heat pump</div>';
             }
             parts += part("Primary loop", vol, 1, 3,
-                "Water between the heat meter's return and flow sensors, through the heat pump: the time " + vol.samples + " sharp falls in return temperature in the last year " +
-                "(mostly hot water switch-overs) took to reach the flow sensor, × the flow rate. Agrees with known meter positions to about ±1 L. " +
-                "It includes the heat pump's own water, so the pipe length depends on that and the pipe size. Dots: each event; shaded: the middle 80%.", b);
+                about("The water between the heat meter's return and flow sensors, through the heat pump.", [
+                    ["Method", "The time " + vol.samples + " sharp falls in return temperature in the last year (mostly hot water switch-overs) took to reach the flow sensor, × the flow rate."],
+                    ["Accuracy", "Agrees with known meter positions to about ±1 L."],
+                    ["Pipe length", "The volume includes the heat pump's own water, so the length depends on that and the pipe size."],
+                    ["On the bar", "Dots: each event. Shaded: the middle 80%."]
+                ]), b);
         }
         return '<div class="hp-sys-feature is-wide"><div class="hp-ms-vol">' + parts + '</div></div>';
     }
@@ -669,10 +653,8 @@ function measurements_card_render() {
     }
 
     // -- Card ------------------------------------------------------------------
-    var design = '<div class="hp-ms-grid">' + sizing() + flow() + outside() + flowrate() + emitters() + heatloss() + '</div>';
-    var body = section("Design: measured against the form", "Each tile compares what the monitoring data shows with the system form", design) +
-        section("Efficiency", "How close the heat pump runs to the ideal and to its datasheet",
-            '<div class="hp-ms-grid">' + carnot() + '</div>') +
+    var design = '<div class="hp-ms-grid">' + sizing() + flow() + outside() + flowrate() + emitters() + carnot() + '</div>';
+    var body = section("Design and efficiency", "What the monitoring data shows, against the system form where it has a figure", design) +
         (function (v) { return section("Volumes", "From heating starts and hot water switch-overs in the last year", v ? '<div class="hp-ms-grid">' + v + '</div>' : ''); })(volumes()) +
         checks();
 
@@ -1038,7 +1020,7 @@ function flowmap_draw() {
 function hp_ms_info_popover(b) {
     if (typeof bootstrap == "undefined" || !bootstrap.Popover) return null;
     return bootstrap.Popover.getOrCreateInstance(b, { trigger: "manual", container: "body", placement: "top",
-        customClass: "hp-ms-popover", content: b.getAttribute("data-info") });
+        customClass: "hp-ms-popover", html: true, content: b.getAttribute("data-info") });
 }
 function hp_ms_info_close(except) {
     document.querySelectorAll(".hp-ms-info").forEach(function (b) {
@@ -1083,6 +1065,14 @@ function hp_ms_info_close(except) {
     var el = document.getElementById("measurements-block");
     if (!el) return;
     el.addEventListener("click", function (e) {
+        var t = e.target.closest("[data-ms-map-toggle]");
+        if (t) {
+            hp_ms_state.map_open = !hp_ms_state.map_open;
+            measurements_card_render();
+            var m = document.querySelector("#measurements-block [data-ms-map-toggle]");
+            if (m) m.closest(".hp-sys-feature").scrollIntoView({ block: "nearest" });
+            return;
+        }
         var b = e.target.closest("[data-pipe]");
         if (!b) return;
         hp_ms_state.pipe = parseInt(b.getAttribute("data-pipe"));
