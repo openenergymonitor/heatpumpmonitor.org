@@ -280,9 +280,12 @@
 .hp-sys-caption .bi { font-size: 11px; -webkit-text-stroke: 0.5px; }
 #system-block.is-collapsed { padding-bottom: 2px; }
 
-/* Measured peaks on the scale bars: peak day and 4 h heat, peak 4 h flow temperature */
-.hp-sys-scale-peak { position: absolute; top: -5px; bottom: -5px; width: 3px; margin-left: -1px; border-radius: 2px; background: #b8890c; }
-.hp-sys-scale-peak.is-flow { background: #c9362f; opacity: 0.7; }
+/* Measured extremes on the scale bars (peak 4 h, coldest hour, ...): one style, a small label
+   placed by hp_ms_place_marks */
+.hp-sys-scale-peak { position: absolute; top: -5px; bottom: -5px; width: 2px; margin-left: -1px; border-radius: 1px; background: rgba(var(--bs-body-color-rgb), 0.6); }
+.hp-sys-scale-tag.is-mark { font-size: 10px; font-weight: normal; color: var(--bs-secondary-color); }
+.hp-sys-scale-tag.is-mark.is-below { color: var(--bs-secondary-color); }
+.hp-sys-scale-tag.is-mark.is-hidden { visibility: hidden; }
 .hp-sys-period, .hp-sys-feature-note .hp-sys-period b, .hp-sys-period .hp-sys-badge { color: var(--bs-link-color); text-decoration: none; }
 .hp-sys-period:hover, .hp-sys-period:hover b { text-decoration: underline; }
 .hp-sys-period .hp-sys-badge { cursor: pointer; background: rgba(var(--bs-link-color-rgb), 0.08); }
@@ -320,8 +323,6 @@
 /* Scale bar variants */
 .hp-sys-scale.is-outside { background: linear-gradient(90deg, rgba(58,134,192,0.5), rgba(58,134,192,0.08)); }
 .hp-sys-scale-dot.is-outside { background: #3a86c0; }
-.hp-sys-scale-peak.is-outside { background: #3a86c0; opacity: 0.6; }
-.hp-sys-scale-peak.is-cold { background: #1d4f7a; }
 /* (i) buttons beside labels, their text in a popover */
 .hp-ms-info {
   display: inline-flex; align-items: center; justify-content: center; vertical-align: -1px;
@@ -348,7 +349,7 @@
 .hp-sys-scale.is-vol { margin-top: 18px; }
 .hp-ms-event {
   position: absolute; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%;
-  background: #c9362f; opacity: 0.35;
+  background: #3a86c0; opacity: 0.35;
 }
 
 /* Distribution curve with markers (emitter capacity) */
@@ -424,12 +425,14 @@
 
 /* Flow rate and ΔT tile */
 .hp-sys-scale.is-flowrate { background: rgba(var(--bs-body-color-rgb), 0.08); }
-.hp-sys-scale-dot.is-flowrate { background: #3a86c0; }
+.hp-sys-scale-dot.is-water { background: #3a86c0; }
 .hp-ms-rated { position: absolute; top: 0; bottom: 0; border-radius: 5px; background: rgba(58,134,192,0.28); }
 
 /* % of Carnot tile: against the ideal and the datasheet */
 .hp-ms-eff-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 7px 0; border-top: 1px solid var(--border); }
 .hp-ms-eff-row:first-of-type, .hp-sys-feature-head + .hp-ms-eff-row { border-top: 0; }
+.hp-ms-eff-row .hp-ms-check-value { justify-content: flex-end; }
+.hp-ms-eff-row .hp-ms-range { width: 130px; }
 .hp-ms-range-mid { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: rgba(var(--bs-body-color-rgb), 0.55); }
 @container app (max-width: 575.98px) { .hp-sys-feature-head { flex-wrap: wrap; } }
 

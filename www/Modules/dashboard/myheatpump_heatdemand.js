@@ -265,7 +265,7 @@ function heatdemand_html() {
     }
     h += '<div class="hp-hd-controls">' +
         select("period", "Period", [["all", "All years"], ["year", "Last 365 days"]], "Days to plot and fit") +
-        select("mode", "Heat", [["combined", "All"], ["space", "Space heating"]], "All: every mode less cooling, as the nightly fit. Space heating leaves out hot water") +
+        select("mode", "Heat", [["combined", "All"], ["space", "Space heating"]], "All modes except cooling, as in the nightly fit. Space heating leaves out hot water") +
         select("split", "Split by", [["none", "None"], ["year", "Year"], ["season", "Heating season"]], "Plot and fit groups of days separately") +
         input("outsideT", "Design outside", "°C", 0.5, "Outside temperature for the heat demand estimate") +
         '<div class="input-group input-group-sm w-auto" title="Target room temperature for the heat demand estimate">' +
