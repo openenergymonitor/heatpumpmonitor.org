@@ -81,6 +81,7 @@ global $path;
                         <i :class="currentSortDir == 'asc' ? 'fa fa-arrow-up' : 'fa fa-arrow-down'" v-if="currentSortColumn=='systems'"></i>
                     </th>
                     <th class="d-none d-sm-table-cell">Color</th>
+                    <th v-if="showUnmatched">Possible match</th>
                     <th class="actions-column">
                         <span v-if="admin">Actions</span>
                         <span v-else>View</span>
@@ -114,11 +115,23 @@ global $path;
                     <td class="d-none d-sm-table-cell">
                         <div class="badge" :style="{backgroundColor: installer.color, color: '#fff'}" :title="installer.color"></div>
                     </td>
+                    <td v-if="showUnmatched">
+                        <div v-for="match in installer.suggestions || []" :key="match.id" class="mb-1">
+                            <button v-if="admin" class="btn btn-outline-primary btn-sm" @click="mergeInstaller(installer, match.id, match.name)" :title="'Rename these systems to ' + match.name">
+                                <i class="fas fa-compress-alt"></i> {{ match.name }}
+                            </button>
+                            <span v-else>{{ match.name }}</span>
+                            <small class="text-muted ms-1">{{ match.reason }}</small>
+                        </div>
+                    </td>
                     <td class="actions-column" :style="{width: admin ? '180px' : '90px'}">
                         <div class="d-flex flex-wrap gap-1">
                             <button v-if="admin && showUnmatched" class="btn btn-success btn-sm" @click="addUnmatchedInstaller(installer)" title="Add to Database">
                                 <i class="fas fa-plus" style="color: #ffffff;"></i> 
                                 <span class="d-none d-sm-inline">Add</span>
+                            </button>
+                            <button v-if="admin && showUnmatched" class="btn btn-warning btn-sm" @click="openMergeModal(installer)" title="Merge into a registered installer">
+                                <i class="fas fa-compress-alt"></i>
                             </button>
                             <button v-if="admin && !showUnmatched" class="btn btn-secondary btn-sm" @click="openEditModal(installer)" title="Edit">
                                 <i class="fas fa-pencil-alt" style="color: #ffffff;"></i>
@@ -141,6 +154,29 @@ global $path;
                 </tr>
             </tbody>
         </table>
+    </div>
+
+    <!-- Merge Installer Modal -->
+    <div class="modal fade" id="mergeModal" tabindex="-1" role="dialog">
+        <div class="modal-dialog" role="document">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Merge installer</h5>
+                    <button type="button" class="close" @click="closeMergeModal"><span>&times;</span></button>
+                </div>
+                <div class="modal-body">
+                    <p>Rename all systems with installer <b>{{ merge.from }}</b> to:</p>
+                    <select class="form-select" v-model="merge.to">
+                        <option :value="null" disabled>Choose a registered installer</option>
+                        <option v-for="r in registeredSorted" :key="r.id" :value="r.id">{{ r.name }}</option>
+                    </select>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" @click="closeMergeModal">Cancel</button>
+                    <button type="button" class="btn btn-primary" :disabled="!merge.to" @click="mergeInstaller({name: merge.from}, merge.to, registeredName(merge.to))">Merge</button>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- Add/Edit Installer Modal -->
@@ -217,6 +253,8 @@ global $path;
             userid: <?php echo $userid; ?>,
             admin: <?php echo $admin; ?>,
             installers: [],
+            registered: [],
+            merge: { from: '', to: null },
             isEdit: false,
             form: {
                 id: null,
@@ -234,6 +272,9 @@ global $path;
             midMeteringOnly: true
         },
         computed: {
+            registeredSorted() {
+                return this.registered.slice().sort((a, b) => a.name.localeCompare(b.name));
+            },
             sortedInstallers() {
                 return this.installers.slice().sort((a, b) => {
                     let modifier = 1;
@@ -312,6 +353,36 @@ global $path;
                     color: installer.color || '#cccccc'
                 };
                 $('#installerModal').modal('show');
+            },
+            openMergeModal(installer) {
+                const top = (installer.suggestions || [])[0];
+                this.merge = { from: installer.name, to: top ? top.id : null };
+                if (!this.registered.length) {
+                    $.get(this.path + 'installer/list.json').done(res => { this.registered = res; });
+                }
+                $('#mergeModal').modal('show');
+            },
+            closeMergeModal() {
+                $('#mergeModal').modal('hide');
+            },
+            registeredName(id) {
+                const r = this.registered.find(r => r.id == id);
+                return r ? r.name : '';
+            },
+            mergeInstaller(installer, to_id, to_name) {
+                if (!confirm(`Rename every system with installer "${installer.name}" to "${to_name}"?`)) return;
+                $.post(this.path + 'installer/merge.json', { from: installer.name, to: to_id })
+                    .done(response => {
+                        if (response.success) {
+                            this.closeMergeModal();
+                            this.loadInstallers();
+                        } else {
+                            alert('Error: ' + (response.message || 'Failed to merge installer'));
+                        }
+                    })
+                    .fail(error => {
+                        alert('Error: ' + error.statusText);
+                    });
             },
             openAddModal() {
                 this.isEdit = false;
