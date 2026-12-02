@@ -29,8 +29,10 @@ var MEASUREMENTS_FLEET = {
 };
 
 // Page state for the card: pipe size for the length, whether the flow
-// temperature map is shown in its tile (Explore), and the volume shown
-var hp_ms_state = { pipe: 28, map_open: false, volume: "system" };
+// temperature map is shown in its tile (Explore), the volume shown, and
+// tiles or the design against measured table (kept between visits)
+var hp_ms_state = { pipe: 28, map_open: false, volume: "system", view: "tiles" };
+try { if (localStorage.getItem("hp_ms_view") == "table") hp_ms_state.view = "table"; } catch (e) {}
 
 function measurements_card_render() {
     var m = window.system_meta;
@@ -81,10 +83,11 @@ function measurements_card_render() {
             '<span class="hp-sys-feature-value ' + (value_class || '') + '">' + value_html + '</span></div>' + body + '</div>';
     }
     function note_html(note) { return '<div class="hp-sys-feature-note">' + note + '</div>'; }
-    function section(title, sub, body) {
+    // tools: HTML at the right of the heading, e.g. a button group
+    function section(title, sub, body, tools) {
         if (!body) return "";
         return '<div class="hp-ms-section"><div class="hp-ms-section-head"><span>' + esc(title) + '</span>' +
-            (sub ? '<span class="hp-ms-section-sub">' + sub + '</span>' : '') + '</div>' + body + '</div>';
+            (sub ? '<span class="hp-ms-section-sub">' + sub + '</span>' : '') + (tools || '') + '</div>' + body + '</div>';
     }
     // Scale bar: marks placed by value between lo and hi, in the order added.
     // cls: the bar's classes. html(lo_text, hi_text) closes it, with end labels
@@ -679,9 +682,194 @@ function measurements_card_render() {
         return section("Metering and data checks", "Shaded: the middle 80% of systems", '<div class="hp-ms-checks">' + rows.join("") + '</div>');
     }
 
+    // -- Design against measured, as a table ----------------------------------
+    // One row per comparison: the design figure (from the form, assumed or
+    // worked out from the form), the measured figure and the difference. A row
+    // shows when either side is there; a missing side is a dash
+    function compare_table() {
+        var t = last365(), rows = [];
+        var MINUS = "−";
+        function signed(d, dp, u) { return (d > 0 ? "+" : d < 0 ? MINUS : "±") + Math.abs(d).toFixed(dp) + u; }
+        function dK(meas, des) { return signed(meas - des, 1, " K"); }
+        function dPct(meas, des) { return signed(Math.round(100 * (meas / des - 1)), 0, "%"); }
+        // label, what the figures are, design [value html, basis], measured [value html, basis], difference
+        // info_html: an (i) beside the label, built with about()
+        function row(label, sub, des, meas, diff, info_html) {
+            if (!des && !meas) return;
+            function cell(x) {
+                return x ? '<span class="hp-ms-cmp-v">' + x[0] + '</span>' + (x[1] ? '<span class="hp-ms-cmp-basis">' + x[1] + '</span>' : '') : '<span class="hp-ms-cmp-none">–</span>';
+            }
+            rows.push('<tr><th scope="row"><div class="hp-ms-check-label">' + esc(label) + info(info_html) + '</div>' + (sub ? '<div class="hp-ms-check-note">' + sub + '</div>' : '') + '</th>' +
+                '<td>' + cell(des) + '</td><td>' + cell(meas) + '</td><td class="hp-ms-cmp-diff">' + (des && meas && diff ? diff : '') + '</td></tr>');
+        }
+        function t1(v) { return (+v).toFixed(1); }
+
+        // Outside design temperature
+        var d996 = mv("design_outsideT_996"), dtemp = has(m.design_temp) ? m.design_temp * 1 : null;
+        row("Outside design temperature", "Measured: colder for 35 hours a year (99.6%), local weather",
+            dtemp !== null ? [t1(dtemp) + unit("°C"), "form"] : null,
+            d996 ? [t1(d996.value) + unit("°C"), d996.details && d996.details.blocks ? d996.details.blocks.length + " year" + (d996.details.blocks.length > 1 ? "s" : "") : ""] : null,
+            dtemp !== null && d996 ? dK(d996.value, dtemp) : "");
+
+        // Heat loss at the design outside temperature
+        var hl = mv("heat_loss_design"), design_hl = num(m.heat_loss);
+        row("Heat loss at design", "Measured: line fitted to daily heat against inside − outside temperature" + (hl && hl.details && hl.details.extrapolated ? ", extrapolated" : ""),
+            design_hl ? [fmt(design_hl, 1) + unit("kW"), "form"] : null,
+            hl ? [fmt(hl.value, 1) + unit("kW"), hl.lower !== null && hl.upper !== null ? "80% range " + fmt(hl.lower, 1) + "–" + fmt(hl.upper, 1) : ""] : null,
+            design_hl && hl ? dPct(hl.value, design_hl) : "");
+
+        // Heat pump output as a multiple of the heat loss
+        var hp = num(m.hp_output);
+        if (hp) row("Heat pump output ÷ heat loss", "Heat pump " + fmt(hp, 1) + " kW on the form",
+            design_hl ? ['×' + (hp / design_hl).toFixed(2), "form heat loss"] : null,
+            hl ? ['×' + (hp / hl.value).toFixed(2), "measured heat loss"] : null, "");
+
+        // Flow temperature: the highest of the coldest days, and the line through
+        // the map read off at the design outside temperature
+        var ft = num(m.flow_temp), cold = mv("flowT_coldest_days"), inf = mv("flowT_design_inferred");
+        var cc = cold ? cold.details || {} : {};
+        row("Flow temperature, coldest days", "Measured: highest of the " + (cold ? cold.samples + " " : "") + "coldest days, weighted by space heating" +
+            (has(m.design_temp) ? "; design is at " + t1(m.design_temp) + "°C outside" : ""),
+            ft ? [t1(ft) + unit("°C"), "form"] : null,
+            cold ? [period(cold.start_time, cold.end_time, t1(cold.value) + unit("°C"), date(cold.start_time) + ', open with the weighted flow temperature highlighted', { flowt: cold.value, outsidet: cc.outsideT }),
+                has(cc.outsideT) ? "at " + t1(cc.outsideT) + "°C outside" : ""] : null,
+            ft && cold ? dK(cold.value, ft) : "");
+        if (inf) row("Flow temperature at design outside", "Measured: the most common flow temperature at each outside temperature, line extended to design",
+            ft ? [t1(ft) + unit("°C"), "form"] : null,
+            [t1(inf.value) + unit("°C"), "at " + t1((inf.details || {}).design_outsideT) + "°C outside"],
+            ft ? dK(inf.value, ft) : "");
+
+        // Flow temperature the emitters need at the measured design outside
+        // temperature: the measured heat loss there (heat_loss_design_measured,
+        // read off at ROOM), through the measured emitter capacity at ΔT50,
+        // plus half the measured coldest days' flow - return ΔT. The range is
+        // from the heat loss's 80% range only
+        var em = hp_ms_data.emitter, e = em && em.e ? em.e : null;
+        var dt = mv("dT_coldest_days"), hlm = mv("heat_loss_design_measured");
+        function flow_need(q) { return ROOM + 50 * Math.pow(q / e.value, 1 / e.details.exponent) + dt.value / 2; }
+        if (hlm && dt && (e || em)) {
+            var hd = hlm.details || {}, fn = e ? flow_need(hlm.value) : null;
+            var fn_lo = e && hlm.lower !== null && hlm.lower > 0 ? flow_need(hlm.lower) : null, fn_hi = e && hlm.upper !== null ? flow_need(hlm.upper) : null;
+            var mwt_need = e ? fn - dt.value / 2 : null;
+            row("Flow temperature needed at design", "Estimated: measured emitter capacity and heat loss at the measured design outside temperature" +
+                (e ? "" : "; " + (em.message ? esc(em.message) : "loading the steady running episodes…")),
+                ft ? [t1(ft) + unit("°C"), "form"] : null,
+                e ? [t1(fn) + unit("°C"), "at " + t1(hd.design_outsideT) + "°C outside" + (fn_lo !== null && fn_hi !== null ? ", " + t1(fn_lo) + "–" + t1(fn_hi) : "")] : null,
+                ft && e ? dK(fn, ft) : "",
+                e ? about("The flow temperature these emitters would need to give out the measured heat loss on a design day.", [
+                    ["Heat loss", "<b>" + fmt(hlm.value, 2) + " kW</b> at " + t1(hd.design_outsideT) + "°C outside, the measured 99.6% design temperature, and " + ROOM + "°C inside: " +
+                        "the line fitted to " + (hd.days || hlm.samples) + " days of daily heat against inside − outside temperature" +
+                        (hd.extrapolated ? ", extended beyond the coldest day (ΔT " + fmt(hd.max_dT, 1) + " K)" : "") + "."],
+                    ["Emitters", "<b>" + fmt(e.value, 1) + " kW</b> at ΔT50, from " + e.samples + " steady running periods (exponent " + e.details.exponent + "). " +
+                        "To give " + fmt(hlm.value, 2) + " kW they need a mean water temperature of " + ROOM + " + 50 × (" + fmt(hlm.value, 2) + " ÷ " + fmt(e.value, 1) + ")<sup>1/" + e.details.exponent + "</sup> = <b>" + t1(mwt_need) + "°C</b>."],
+                    ["Flow", "Mean water + half the flow − return ΔT measured on the coldest days (" + fmt(dt.value, 1) + " K): <b>" + t1(fn) + "°C</b>." +
+                        (fn_lo !== null && fn_hi !== null ? " " + t1(fn_lo) + "–" + t1(fn_hi) + "°C across the heat loss's 80% range." : "")],
+                    ["Caveats", "Assumes the same rooms are heated as during the steady running periods, and the radiator exponent used for the emitter capacity. " +
+                        "Doesn't include weather compensation offsets or any losses between the heat pump and the emitters."]
+                ]) : "");
+        }
+
+        // Room temperature on the coldest days
+        var rc = mv("roomT_coldest_days");
+        row("Room temperature, coldest days", "Measured: mean of the coldest days, from the room sensor",
+            [t1(ROOM) + unit("°C"), "assumed"],
+            rc ? [t1(rc.value) + unit("°C"), rc.lower !== null && rc.upper !== null && rc.upper > rc.lower ? "days " + t1(rc.lower) + "–" + t1(rc.upper) : ""] : null,
+            rc ? dK(rc.value, ROOM) : "");
+
+        // Flow − return ΔT and flow rate on the coldest days
+        var fr = mv("flowrate_coldest_days");
+        row("Flow − return ΔT, coldest days", "Measured: the 3 coldest days, weighted by heat output",
+            [DESIGN_DT.toFixed(1) + unit("K"), "assumed"],
+            dt ? [fmt(dt.value, 1) + unit("K"), dt.lower !== null && dt.upper !== null && dt.upper > dt.lower ? "days " + fmt(dt.lower, 1) + "–" + fmt(dt.upper, 1) : ""] : null,
+            dt ? signed(dt.value - DESIGN_DT, 1, " K") : "");
+        var need = design_hl ? design_hl / (CP_FLOW * DESIGN_DT) * 60 : null;
+        var rmin = num(m.hp_min_flowrate), rmax = num(m.hp_max_flowrate);
+        row("Flow rate, coldest days", "Measured: heat ÷ (cp × ΔT)" + (rmin && rmax ? "; rated " + rmin + "–" + rmax + " L/min" : "") + (separated ? "; heat pump side" : ""),
+            need ? [fmt(need, 1) + unit("L/min"), "form heat loss at " + DESIGN_DT + " K"] : null,
+            fr ? [fmt(fr.value, 1) + unit("L/min"), ""] : null,
+            need && fr ? dPct(fr.value, need) : "");
+
+        // Emitter capacity at ΔT50, against what the form's heat loss and flow
+        // temperature imply (as the tile)
+        var implied = null;
+        var mwt = ft ? ft - DESIGN_DT / 2 : null, n_exp = e ? e.details.exponent : EMITTER_PARAMS.n;
+        if (design_hl && mwt && mwt > ROOM + 2) implied = design_hl / Math.pow((mwt - ROOM) / 50, n_exp);
+        row("Emitter capacity at ΔT50", e ? "Measured: " + e.samples + " steady running periods, weighted by heat" : (em && em.message ? esc(em.message) : "Loading the steady running episodes…"),
+            implied ? [fmt(implied, 1) + unit("kW"), "from form heat loss and flow temperature"] : null,
+            e ? [fmt(e.value, 1) + unit("kW"), e.lower !== null ? "80% " + fmt(e.lower, 1) + "–" + fmt(e.upper, 1) : ""] : null,
+            implied && e ? dPct(e.value, implied) : "");
+
+        // Annual space heating and SPF, last 365 days
+        if (t) {
+            var epc = num(m.EPC_spaceheat_demand), space = num(t.space_heat_kwh);
+            row("Space heating per year", "Measured: last 365 days, not weather corrected",
+                epc ? [fmt(epc, 0) + unit("kWh"), "EPC"] : null,
+                space ? [fmt(space, 0) + unit("kWh"), ""] : null,
+                epc && space ? dPct(space, epc) : "");
+            // Both design figures come from DesignEstimates (system/design_estimates_model.php):
+            // a space heating and a hot water figure, weighted by the last 365 days'
+            // measured space and water heat, so they compare efficiency only.
+            // The hot water SCOP isn't stored: worked back from the blend
+            var spf = num(t.combined_cop), mcs = num(m.mcs031_spf), scop = num(m.scop_spf);
+            var sp_kwh = num(t.space_heat_kwh), w_kwh = num(t.water_heat_kwh);
+            var split = sp_kwh && w_kwh ? "<b>" + fmt(sp_kwh, 0) + " kWh</b> space heating and <b>" + fmt(w_kwh, 0) + " kWh</b> hot water (" +
+                Math.round(100 * w_kwh / (sp_kwh + w_kwh)) + "% of the heat)" : "the measured space and water heat";
+            var measured_txt = "Heat ÷ electricity over the last 365 days, all modes, within this system's metering boundary" +
+                (num(m.metering_boundary_code) ? " (H" + (m.metering_boundary_code * 1) + ")" : "") + ".";
+            var blend_txt = "Weighted by the last 365 days' " + split + ": total heat ÷ (space heat ÷ space figure + water heat ÷ water figure). " +
+                "The same heat on both sides, so this compares efficiency only, not demand.";
+            var mcs_space = num(m.mcs031_space_spf), band = ft ? Math.max(35, Math.ceil(ft / 5) * 5) : null;
+            var gshp = /ground/i.test(m.hp_type || "");
+            row("SPF against MCS 031", "Design: MCS 031 space heating SPF and hot water at 1.9, weighted by the measured heat",
+                mcs ? [mcs.toFixed(2), "MCS 031"] : null, spf ? [spf.toFixed(2), "last 365 days"] : null,
+                mcs && spf ? dPct(spf, mcs) : "",
+                about("The SPF the MCS 031 performance estimate gives, applied to this system's measured heat.", [
+                    ["Space heating", mcs_space ? "MCS 031 Table 2, " + (gshp ? "ground" : "air") + " source, design flow " + t1(ft) + "°C on the form" +
+                        " (the band up to " + band + "°C): <b>" + mcs_space.toFixed(1) + "</b>. The table depends on the flow temperature only." : ""],
+                    ["Hot water", "A fixed <b>1.9</b> for any heat pump."],
+                    ["Combined", blend_txt],
+                    ["Measured", measured_txt],
+                    ["Left out", "Immersion pasteurisation, which MCS 031 adds to its electricity estimate but not to an SPF. Needs a year of data and a hot water flag; none for hybrids."],
+                    ["How it compares", "Across the systems here MCS 031 comes out well below measured SPF, a median of about 29% low: it isn't meant as a prediction of what a system will achieve."]
+                ]));
+            var scop_space = num(m.scop_space), water_scop = null;
+            if (scop && scop_space && sp_kwh && w_kwh) {
+                var w_elec = (sp_kwh + w_kwh) / scop - sp_kwh / scop_space;
+                if (w_elec > 0) water_scop = w_kwh / w_elec;
+            }
+            var dhw_t = num(m.dhw_target_temperature), dhw_assumed = !dhw_t;
+            if (dhw_assumed) dhw_t = 50;
+            if (scop) row("SPF against manufacturer SCOP", "Design: declared SCOP at the design flow and hot water temperatures, weighted by the measured heat",
+                [scop.toFixed(2), "manufacturer"], spf ? [spf.toFixed(2), "last 365 days"] : null,
+                spf ? dPct(spf, scop) : "",
+                about("The SPF the manufacturer's declared SCOP gives, applied to this system's measured heat.", [
+                    ["Space heating", scop_space ? "SCOP declared to MCS for " + esc([m.hp_manufacturer, m.hp_model].filter(has).join(" ") || "this model") +
+                        " at the form's " + t1(ft) + "°C design flow: <b>" + scop_space.toFixed(2) + "</b>. Interpolated between the declared temperatures; below 35°C the 35°C figure." : ""],
+                    ["Hot water", "SCOP at the hot water target + 5 K: " + (dhw_t + 5) + "°C" +
+                        (dhw_assumed ? " (target not on the form, 50°C assumed)" : " (target " + fmt(dhw_t, 0) + "°C on the form)") +
+                        (water_scop ? ": <b>" + water_scop.toFixed(2) + "</b>" : "") + "."],
+                    ["Combined", blend_txt],
+                    ["Measured", measured_txt],
+                    ["Caveats", "SCOP is declared for an average European climate (design −10°C) and covers the unit only. " +
+                        "Across the systems here it gets the average about right, but more than 10% out for about 40% of systems: " +
+                        "design flow temperatures are often higher than systems run at, and SCOP is optimistic at the temperatures they do run at."]
+                ]));
+        }
+
+        if (!rows.length) return "";
+        return '<div class="hp-ms-cmp-wrap"><table class="hp-ms-cmp"><thead><tr><th scope="col"></th><th scope="col">Design</th><th scope="col">Measured</th><th scope="col">Difference</th></tr></thead>' +
+            '<tbody>' + rows.join("") + '</tbody></table></div>';
+    }
+
     // -- Card ------------------------------------------------------------------
-    var body = section("Design and efficiency", "",
-            '<div class="hp-ms-grid">' + sizing() + flow() + outside() + room() + emitters() + flowrate() + carnot() + volumes() + '</div>') +
+    var table_view = hp_ms_state.view == "table";
+    var view_toggle = '<div class="btn-group app-segmented hp-ms-view-toggle">' + [["tiles", "grid", "Tiles"], ["table", "table", "Table"]].map(function (o) {
+        var on = hp_ms_state.view == o[0];
+        return '<button type="button" class="btn' + (on ? ' active' : '') + '" data-ms-view="' + o[0] + '" aria-pressed="' + on + '"><i class="bi bi-' + o[1] + '"></i> <span>' + o[2] + '</span></button>';
+    }).join("") + '</div>';
+    var body = section("Design and efficiency", table_view ? "Design: from the form, or assumed where it has no field" : "",
+            table_view ? compare_table() || note_html("No design or measured figures yet") :
+                '<div class="hp-ms-grid">' + sizing() + flow() + outside() + room() + emitters() + flowrate() + carnot() + volumes() + '</div>', view_toggle) +
         checks();
 
     var updated = 0;
@@ -877,7 +1065,7 @@ function hp_ms_info_close(except) {
     });
 })();
 
-// Flow temperature map Explore, volume toggle and pipe size buttons. One delegated handler,
+// Tiles or table, flow temperature map Explore, volume toggle and pipe size buttons. One delegated handler,
 // since the card's content is redrawn. Resize draws the map and chart again
 (function () {
     var el = document.getElementById("measurements-block");
@@ -889,6 +1077,13 @@ function hp_ms_info_close(except) {
             measurements_card_render();
             var m = document.querySelector("#measurements-block [data-ms-map-toggle]");
             if (m) m.closest(".hp-sys-feature").scrollIntoView({ block: "nearest" });
+            return;
+        }
+        var w = e.target.closest("[data-ms-view]");
+        if (w) {
+            hp_ms_state.view = w.getAttribute("data-ms-view");
+            try { localStorage.setItem("hp_ms_view", hp_ms_state.view); } catch (err) {}
+            measurements_card_render();
             return;
         }
         var v = e.target.closest("[data-ms-vol]");

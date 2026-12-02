@@ -445,6 +445,8 @@ function heatdemand_draw() {
 // to be drawn when it isn't yet
 function heatdemand_show() {
     heatdemand_state.open = true;
+    // The tool is in the Sizing tile
+    if (typeof hp_ms_state == "object") hp_ms_state.view = "tiles";
     if (!document.getElementById("measurements-body")) { heatdemand_autoopen = true; return; }
     heatdemand_autoopen = false;
     measurements_card_render();

@@ -459,7 +459,7 @@ if ($private_mode || $system_data->share==0) {
           "flow_temp", "design_temp", "zone_number", "new_radiators", "old_radiators", "fan_coil_radiators", "UFH",
           "hydraulic_separation", "volumiser",
           "dhw_method", "dhw_make_model", "cylinder_volume", "dhw_target_temperature", "legionella_frequency", "legionella_immersion",
-          "freeze", "heat_loss", "property", "floor_area", "age", "insulation",
+          "freeze", "heat_loss", "EPC_spaceheat_demand", "mcs031_space_spf", "mcs031_spf", "scop_space", "scop_spf", "property", "floor_area", "age", "insulation",
           "mid_metering", "electric_meter", "heat_meter", "metering_inc_boost", "metering_inc_immersion",
           "metering_inc_central_heating_pumps", "metering_inc_secondary_heating_pumps", "metering_inc_brine_pumps",
           "metering_inc_controls", "metering_boundary_code", "notes", "data_flag", "data_flag_note"

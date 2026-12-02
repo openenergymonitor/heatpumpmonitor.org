@@ -438,3 +438,22 @@
 
 /* A row showing an example value until its measurement is built */
 .hp-ms-fact-concept { filter: grayscale(1); opacity: 0.55; }
+
+/* Design against measured table, and the Tiles / Table toggle in the section head */
+.hp-ms-view-toggle { margin-left: auto; }
+.hp-ms-view-toggle .btn { padding: 1px 8px; font-size: 12px; letter-spacing: 0; text-transform: none; font-weight: normal; }
+.hp-ms-cmp-wrap { overflow-x: auto; }
+.hp-ms-cmp { width: 100%; border-collapse: collapse; font-size: 13px; }
+.hp-ms-cmp th, .hp-ms-cmp td { padding: 8px 10px; border-top: 1px solid var(--border); vertical-align: top; }
+.hp-ms-cmp thead th { border-top: 0; padding-top: 0; font-size: 11px; font-weight: bold; letter-spacing: 0.06em; text-transform: uppercase; color: var(--bs-secondary-color); }
+.hp-ms-cmp th:first-child { padding-left: 0; text-align: left; font-weight: normal; }
+.hp-ms-cmp thead th:not(:first-child), .hp-ms-cmp td { text-align: right; white-space: nowrap; }
+.hp-ms-cmp td:last-child, .hp-ms-cmp thead th:last-child { padding-right: 0; }
+.hp-ms-cmp-v { display: block; font-weight: 600; }
+.hp-ms-cmp-basis { display: block; font-size: 11px; color: var(--bs-secondary-color); }
+.hp-ms-cmp-none { color: var(--bs-secondary-color); }
+.hp-ms-cmp-diff { font-weight: 600; font-variant-numeric: tabular-nums; }
+@container app (max-width: 575.98px) {
+  .hp-ms-cmp th, .hp-ms-cmp td { padding: 6px 6px; }
+  .hp-ms-cmp .hp-ms-check-note { display: none; }
+}
