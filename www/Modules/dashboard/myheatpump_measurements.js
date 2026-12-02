@@ -674,7 +674,7 @@ function measurements_card_render() {
             var k_water = CP_FLOW * 1000 / 60, mk_pct = 100 * mk.value / k_water;
             fleet_row(mk_pct, F.meter_k, "warn", "Heat meter consistency", fmt(mk_pct, 1) + unit("%"),
                 "Heat ÷ (flow rate × ΔT): " + fmt(mk.value, 1) + " against " + fmt(k_water, 1) + " for water (4150 ÷ 60)" +
-                (mk.details && mk.details.flowrate_units == "m³/h" ? ", m³/h converted" : "") + ". About 100% with the meter's own sensors, 94–96% with glycol", "%");
+                (mk.details && (mk.details.flowrate_units == "m³/h" || mk.details.flowrate_units == "l/h") ? ", flow rate feed in " + mk.details.flowrate_units + " converted" : "") + ". About 100% with the meter's own sensors, 94–96% with glycol", "%");
         }
         if (pp) fleet_row(pp.value, F.pump_only_power, "info", "Pump-only power", fmt(pp.value, 0) + unit("W"),
             "Pump running, compressor off (" + fmt(pp.samples * 10 / 3600, 0) + " h in the last year)", " W");

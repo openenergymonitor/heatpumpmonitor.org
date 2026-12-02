@@ -103,7 +103,7 @@
 //        or more after a start, as pumponly.php), W per l/min per K: about
 //        CP_WATER × 1000 / 60 = 69.2 for water if the flow and return feeds are
 //        the heat meter's own sensors (details.percent), lower with glycol. A
-//        flow rate feed in m³/h is converted.
+//        flow rate feed in m³/h or l/h is converted (details.flowrate_units).
 //    roomT_coldest_days, roomT_peak_4h, roomT_low_4h, roomT_heating
 //        Room temperature from the daily stats (combined_roomT_mean, the day's
 //        time mean), days with ROOM_MIN_QUALITY % or more room data only; no
@@ -142,7 +142,7 @@ $system_stats = new SystemStats($mysqli, $system);
 require "$dir/../feed_scan/phpfina_reader.php";
 require "$dir/heatloss_fit.php";
 
-const VERSION = 19;                  // 2-3: flow temperature fits (since removed),
+const VERSION = 20;                  // 2-3: flow temperature fits (since removed),
                                      // 4: flowT_coldest_days replaces the flow temperature fits, 5: 3 coldest days rather than 5,
                                      // 6: flowT_coldest_days is the highest of the days, not the median,
                                      // 7: no settling time after DHW, days ranked by space heating outside temperature,
@@ -166,6 +166,7 @@ const VERSION = 19;                  // 2-3: flow temperature fits (since remove
                                      //     coldest_hour from the complete years only; coldest_day from the latest data, not today;
                                      //     measurement_day.space_s dropped;
                                      //     measurement_day.roomT_hourly, days of the latest year scanned again for it
+                                     // 20: meter_k recognises a flow rate feed in l/h
 const PHPFINA_DIR = "/var/opt/emoncms/phpfina/";
 const TIMEZONE = "Europe/London";
 const FILL_MAX_S = 900;              // forward fill gaps shorter than this, as the myheatpump app
@@ -1044,7 +1045,10 @@ function meter_measurements($days)
 
     if ($nc >= METER_MIN_SAMPLES && $sf > 0) {
         $k = $sh / $sf; $units = "l/min";
+        // Flow rate feed units from where k falls: about 69 for l/min, 1000 times
+        // that over 60 for m³/h, 60 times less for l/h (Vaillant integrations)
         if ($k > 900 && $k < 1400) { $k /= 1000 / 60; $units = "m³/h"; }
+        elseif ($k > 0.9 && $k < 1.4) { $k *= 60; $units = "l/h"; }
         $m['meter_k'] = measurement(r($k, 2), "W/(l/min·K)", $nc, null, null, null, null, array(
             'method' => "Heat / (flow rate × ΔT) in steady space heating (".(METER_STEADY_S / 60)." minutes or more after a start), as pumponly.php: about ".
                 r(CP_WATER * 1000 / 60, 1)." (".(CP_WATER * 1000)." J/L/K ÷ 60) for water if the flow and return feeds are the heat meter's own sensors, lower with glycol",
