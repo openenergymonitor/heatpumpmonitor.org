@@ -1,11 +1,79 @@
 <?php
 
-// Stats steps shared by load_and_process_cli.php and scripts/process_daily_cli.php:
-// after a system's daily stats are in myheatpump_daily_stats, these build its
-// rolling (all, last 365/90/30/7 days) and monthly stats tables.
+// Steps shared by load_and_process_cli.php and scripts/process_daily_cli.php:
+// direct daily processing, and, once a system's daily stats are in
+// myheatpump_daily_stats, its rolling (all, last 365/90/30/7 days) and monthly
+// stats tables.
 //
 // They use the globals the including script sets up: $mysqli, $emoncms_mysqli,
 // $user, $system, $system_stats and $starttimer.
+
+// ---- Direct daily processing ------------------------------------------------
+// For systems on the emoncms this machine runs, the daily stats are processed by
+// scripts/process_daily_worker.php, started as its own process (it loads
+// emoncms), instead of through the app's processdaily web requests. It uses the
+// C daily processor where it can. It checks the system's read key against the
+// app owner's in its emoncms before changing anything, so a machine whose local
+// emoncms is not the system's host is refused and the web route is used.
+
+define('DAILY_WORKER', __DIR__."/scripts/process_daily_worker.php");
+
+function daily_host_of($url) {
+    $host = strtolower((string) parse_url((string) $url, PHP_URL_HOST));
+    return preg_replace('/^www\./', '', $host);
+}
+
+// Can this system's daily stats be processed directly here?
+function direct_daily_possible($row) {
+    global $settings;
+    if ((int) $row->app_id < 1 || (string) $row->readkey === "") return false;
+    if (daily_host_of($row->url) !== daily_host_of($settings['emoncms_host'])) return false;
+    $emoncms_dir = getenv('EMONCMS_DIR') ?: "/var/www/emoncms";
+    return is_file("$emoncms_dir/Lib/load_emoncms.php") && is_file(DAILY_WORKER);
+}
+
+// Start the worker for a system: function JIT (for the PHP path), under nice as
+// this is a live server; the read key goes in the environment, not the command
+// line. Returns array(process, stdout pipe) or false.
+function start_daily_worker($row, $reload) {
+    $cmd = array();
+    if (is_executable("/usr/bin/nice")) $cmd = array("/usr/bin/nice", "-n", "10");
+    $cmd = array_merge($cmd, array(PHP_BINARY,
+        "-d", "opcache.enable_cli=1", "-d", "opcache.jit=function", "-d", "opcache.jit_buffer_size=64M",
+        DAILY_WORKER, (string) (int) $row->app_id));
+    if ($reload) $cmd[] = "--clear";
+    $env = getenv();
+    $env['HPMON_READKEY'] = (string) $row->readkey;
+    $proc = proc_open($cmd, array(1 => array("pipe", "w"), 2 => STDERR), $pipes, null, $env);
+    if (!is_resource($proc)) return false;
+    return array($proc, $pipes[1]);
+}
+
+// The worker's result from its output: its JSON line, or a failure with the
+// first line of whatever it printed (the rest has gone to the terminal)
+function daily_worker_result($out) {
+    $lines = array_values(array_filter(explode("\n", trim($out)), 'strlen'));
+    $result = count($lines) ? json_decode(end($lines), true) : null;
+    if (is_array($result)) return $result;
+    $first = count($lines) ? trim($lines[0]) : "no output";
+    return array("success" => false, "message" => "worker failed: ".substr($first, 0, 200));
+}
+
+// Run the worker for a system and wait for it
+function run_daily_worker($row, $reload) {
+    $w = start_daily_worker($row, $reload);
+    if ($w === false) return array("success" => false, "message" => "could not start the worker");
+    $out = stream_get_contents($w[1]);
+    fclose($w[1]);
+    proc_close($w[0]);
+    return daily_worker_result($out);
+}
+
+// One line for the log: days, time and how they were computed
+function daily_worker_summary($result) {
+    $engine = ($result['engine'] ?? "") == "c" ? "C" : "PHP".(!empty($result['c_note']) ? " (".$result['c_note'].")" : "");
+    return $result['days_processed']." days processed in ".$result['processing_time']."s, $engine";
+}
 
 // Remove a system's rolling and monthly stats, before they are rebuilt on a
 // reload (so months no longer in the daily data don't linger)

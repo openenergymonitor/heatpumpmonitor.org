@@ -1,19 +1,30 @@
 <?php
 
 // Daily stats for one myheatpump app, run directly in emoncms on the same
-// machine. Started by process_daily_cli.php, once per system; it does what the
-// app's cleardaily, processdaily and enabledailymode web actions do, without
-// the web requests or their time limit.
+// machine. Started by process_daily_cli.php and load_and_process_cli.php, once
+// per system; it does what the app's cleardaily, processdaily and
+// enabledailymode web actions do, without the web requests or their time limit.
+//
+// The days are computed by the C daily processor (daily_processor/) when the
+// app's sample feeds are all PHPFina and it is built, otherwise by the app's
+// own PHP; the output says which ("engine"), and why not C ("c_note").
+//
+// Safety: HPMON_READKEY, the system's read key from heatpumpmonitor, must be
+// the app owner's read key in this emoncms, so a machine whose local emoncms is
+// not the one the system is on never writes to it. Checked before anything is
+// changed.
 //
 // It loads emoncms (not heatpumpmonitor), so it runs as its own process: the
 // two codebases both define a User class, $settings and EMONCMS_EXEC.
 //
-// Usage: php process_daily_worker.php <app_id> [--clear]
+// Usage: HPMON_READKEY=<readkey> php process_daily_worker.php <app_id> [--clear] [--php]
 //   --clear  delete the app's daily stats first, so every day is processed
 //            again (otherwise processing continues from the last day stored)
+//   --php    use the app's PHP even where the C processor could be used
 //
-// Prints one line of JSON: success, app_id, cleared, days, days_processed,
-// days_left, processing_time; or success false and a message.
+// Prints one line of JSON: success, app_id, cleared, engine, c_note, days,
+// days_processed, days_left, processing_time; or success false and a message
+// (wrong_host true if the read key check failed: nothing was changed).
 // Emoncms is loaded from EMONCMS_DIR (default /var/www/emoncms).
 
 if (php_sapi_name() != 'cli') die("This script can only be run from the command line\n");
@@ -26,6 +37,9 @@ function done($result) {
 $app_id = isset($argv[1]) ? (int) $argv[1] : 0;
 if ($app_id < 1) done(array("success" => false, "message" => "usage: process_daily_worker.php <app_id> [--clear]"));
 $clear = in_array("--clear", array_slice($argv, 2));
+$force_php = in_array("--php", array_slice($argv, 2));
+$readkey = (string) getenv('HPMON_READKEY');
+if ($readkey === "") done(array("success" => false, "message" => "HPMON_READKEY not set"));
 
 $emoncms_dir = getenv('EMONCMS_DIR') ?: "/var/www/emoncms";
 if (!is_file("$emoncms_dir/Lib/load_emoncms.php")) done(array("success" => false, "message" => "emoncms not found in $emoncms_dir"));
@@ -43,6 +57,13 @@ $appconfig = new AppConfig($mysqli, array());
 $app = $appconfig->get_app_by_id($app_id);
 if (!$app) done(array("success" => false, "message" => "app $app_id not found"));
 if ($app->app != "myheatpump") done(array("success" => false, "message" => "app $app_id is not a myheatpump app"));
+
+// Is this the emoncms the system is on? Its read key must be the app owner's.
+$result = $mysqli->query("SELECT apikey_read FROM users WHERE id = ".(int) $app->userid);
+$owner = $result ? $result->fetch_object() : null;
+if (!$owner || !hash_equals((string) $owner->apikey_read, $readkey)) {
+    done(array("success" => false, "wrong_host" => true, "message" => "read key does not match app $app_id's owner: the system is not on this emoncms"));
+}
 
 // The user's timezone, as the app controller works it out
 $timezone = false;
@@ -64,9 +85,31 @@ if ($clear) {
     $mysqli->query("DELETE FROM myheatpump_daily_stats WHERE `id`='$app_id'");
 }
 
-// processdaily, with no time limit (a week, in seconds)
-$result = $myheatpump->process_daily($app_id, 7 * 24 * 3600);
-if (!$result['success']) done(array("success" => false, "message" => $result['message']));
+// processdaily, with no time limit: in C where it can be, otherwise (or if C
+// fails part way, carrying on from the days it saved) the app's PHP
+require_once __DIR__."/daily_processor/daily_processor.php";
+$engine = "php";
+$c_note = null;
+if ($force_php) {
+    $c_note = "--php";
+    $result = null;
+} else {
+    $result = mhp_c_process_daily($myheatpump, $appconfig, $feed, $mysqli, $app_id, $timezone,
+        $settings['feed']['phpfina']['datadir'] ?? null);
+    if (is_string($result)) {
+        $c_note = $result;
+        $result = null;
+    } else if (!empty($result['c_failed'])) {
+        $c_note = $result['message'];
+        $result = null;
+    } else {
+        $engine = "c";
+    }
+}
+if ($result === null) {
+    $result = $myheatpump->process_daily($app_id, 7 * 24 * 3600);   // a week, in seconds
+}
+if (!$result['success']) done(array("success" => false, "message" => $result['message'], "c_note" => $c_note));
 
 // enabledailymode: set enable_process_daily in the app config if it is not set
 $row = $mysqli->query("SELECT config FROM app WHERE `id`='$app_id'")->fetch_object();
@@ -84,6 +127,8 @@ done(array(
     "success" => true,
     "app_id" => $app_id,
     "cleared" => $clear,
+    "engine" => $engine,
+    "c_note" => $c_note,
     "days" => $result['days'],
     "days_processed" => $result['days_processed'],
     "days_left" => $result['days_left'],

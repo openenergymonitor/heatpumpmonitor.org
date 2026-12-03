@@ -5,14 +5,15 @@
 // app's processdaily web requests that load_and_process_cli.php uses.
 //
 // The daily stats for each system run in process_daily_worker.php, as its own
-// process inside emoncms, with function JIT (the daily processing is 2-3x
-// faster with it, with identical results) and under nice, as this is a live
-// server. Several systems can run at once. As each system's daily stats
+// process inside emoncms: in C (daily_processor/) where the app's feeds are all
+// PHPFina, otherwise in the app's PHP with function JIT; under nice, as this is
+// a live server. Several systems can run at once. As each system's daily stats
 // finish, its rolling and monthly stats are rebuilt here, with the same
 // functions load_and_process_cli.php uses.
 //
-// Only systems whose url host matches the emoncms_host setting are processed;
-// the rest still go through load_and_process_cli.php. Takes the same lock as
+// Only systems whose url host matches the emoncms_host setting are processed
+// (and the worker checks each system's read key against its emoncms before
+// changing anything); the rest go through load_and_process_cli.php. Takes the same lock as
 // load_and_process_cli.php, so the two never run at once.
 //
 // Usage: php scripts/process_daily_cli.php [systemid|0] [all] [--parallel=N]
@@ -40,12 +41,9 @@ $system = new System($mysqli);
 require ("Modules/system/system_stats_model.php");
 $system_stats = new SystemStats($mysqli,$system);
 
-// process_rolling_stats, process_monthly_stats, clear_system_stats, logger
+// direct daily processing helpers, process_rolling_stats, process_monthly_stats,
+// clear_system_stats, logger
 require "$dir/load_and_process_lib.php";
-
-define('WORKER', __DIR__."/process_daily_worker.php");
-define('WORKER_PHP', array(PHP_BINARY,
-    "-d", "opcache.enable_cli=1", "-d", "opcache.jit=function", "-d", "opcache.jit_buffer_size=64M"));
 
 $single_system = 0;
 $reload = false;
@@ -68,20 +66,14 @@ logger($single_system ? "- single system: $single_system" : "- all systems on th
 logger($reload ? "- reload all" : "- load new data only");
 logger("- parallel: $parallel");
 
-// Systems on this server's emoncms: url host matches emoncms_host (www. ignored)
-$host_of = function ($url) {
-    $host = strtolower((string) parse_url((string) $url, PHP_URL_HOST));
-    return preg_replace('/^www\./', '', $host);
-};
-$emoncms_host = $host_of($settings['emoncms_host']);
+$emoncms_host = daily_host_of($settings['emoncms_host']);
 logger("- emoncms host: $emoncms_host");
 
 $systemlist = $system->list_admin();
 $jobs = array();
 foreach ($systemlist as $row) {
     if ($single_system && $row->id != $single_system) continue;
-    if ($host_of($row->url) !== $emoncms_host) continue;
-    if ((int) $row->app_id < 1) continue;
+    if (!direct_daily_possible($row)) continue;
     if (!$user->get((int) $row->userid)) continue;
     $jobs[] = $row;
 }
@@ -99,22 +91,20 @@ $running = array();
 $done = 0;
 $failed = array();
 $days_total = 0;
-$nice = is_executable("/usr/bin/nice") ? array("/usr/bin/nice", "-n", "10") : array();
+$engines = array("c" => 0, "php" => 0);
 
 while (count($jobs) || count($running)) {
 
     while (count($running) < $parallel && count($jobs)) {
         $row = array_shift($jobs);
-        $cmd = array_merge($nice, WORKER_PHP, array(WORKER, (string) (int) $row->app_id));
-        if ($reload) $cmd[] = "--clear";
-        $proc = proc_open($cmd, array(1 => array("pipe", "w"), 2 => STDERR), $pipes);
-        if (!is_resource($proc)) {
+        $w = start_daily_worker($row, $reload);
+        if ($w === false) {
             logger("System {$row->id}: could not start the worker");
             $failed[$row->id] = "could not start the worker";
             continue;
         }
-        stream_set_blocking($pipes[1], false);
-        $running[] = array('row' => $row, 'proc' => $proc, 'out' => $pipes[1], 'buf' => "", 'start' => microtime(true));
+        stream_set_blocking($w[1], false);
+        $running[] = array('row' => $row, 'proc' => $w[0], 'out' => $w[1], 'buf' => "", 'start' => microtime(true));
     }
 
     usleep(100000);
@@ -143,22 +133,18 @@ while (count($jobs) || count($running)) {
 
         $row = $job['row'];
         $systemid = (int) $row->id;
-        $lines = array_values(array_filter(explode("\n", trim($buf)), 'strlen'));
-        $result = count($lines) ? json_decode(end($lines), true) : null;
+        $result = daily_worker_result($buf);
 
-        if (!is_array($result) || empty($result['success'])) {
-            // The worker's stderr (e.g. a stack trace) has already gone to the
-            // terminal, so the log and summary keep only the first line
-            $first = count($lines) ? trim($lines[0]) : "no output";
-            $message = is_array($result) && isset($result['message']) ? $result['message'] : "worker failed: ".substr($first, 0, 200);
+        if (empty($result['success'])) {
+            $message = $result['message'] ?? "worker failed";
             logger("System $systemid (app {$row->app_id}): ERROR $message");
             $failed[$systemid] = $message;
             continue;
         }
 
         $days_total += $result['days_processed'];
-        logger(sprintf("System %d (app %d): %d days processed in %.1fs",
-            $systemid, $row->app_id, $result['days_processed'], microtime(true) - $job['start']));
+        $engines[($result['engine'] ?? "") == "c" ? "c" : "php"]++;
+        logger("System $systemid (app {$row->app_id}): ".daily_worker_summary($result));
 
         // Rolling and monthly stats from the new daily stats
         if ($reload) clear_system_stats($systemid);
@@ -169,5 +155,5 @@ while (count($jobs) || count($running)) {
 }
 
 logger("----------------------------------");
-logger("Systems processed: $done, days: $days_total, failed: ".count($failed).", time: ".(time() - $starttimer)."s");
+logger("Systems processed: $done (C {$engines['c']}, PHP {$engines['php']}), days: $days_total, failed: ".count($failed).", time: ".(time() - $starttimer)."s");
 foreach ($failed as $id => $message) logger("  $id: $message");

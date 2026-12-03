@@ -19,7 +19,8 @@ $system = new System($mysqli);
 require ("Modules/system/system_stats_model.php");
 $system_stats = new SystemStats($mysqli,$system);
 
-// process_rolling_stats, process_monthly_stats, clear_system_stats, logger
+// direct daily processing helpers, process_rolling_stats, process_monthly_stats,
+// clear_system_stats, logger
 require "$dir/load_and_process_lib.php";
 
 logger("############################################");
@@ -53,6 +54,11 @@ if (isset($argv[2])) {
 if (!$reload) {
     logger("- load new data only");
 }
+
+// --http: always use the app's web requests for the daily stats, never the
+// direct worker (see load_and_process_lib.php)
+$use_direct = !in_array("--http", $argv);
+logger($use_direct ? "- daily stats: direct where possible" : "- daily stats: web requests only");
 
 // Load all systems
 $systemlist = $system->list_admin();
@@ -100,6 +106,35 @@ function load_daily_stats_system($meta, $reload) {
     logger("System: ".$meta->id.", Host: ".$host);
     logger("----------------------------------");
 
+    // Systems on the emoncms this machine runs: processed directly (in C where
+    // it can be), unless --http. If that isn't possible or fails, the web route
+    // below carries on (a reload clears the daily stats again first).
+    global $use_direct;
+    $direct_done = false;
+    if ($use_direct && direct_daily_possible($meta)) {
+        $result = run_daily_worker($meta, $reload !== false);
+        if (!empty($result['success'])) {
+            if ($reload !== false) logger("- daily data cleared");
+            logger("- direct: ".daily_worker_summary($result));
+            $direct_done = true;
+        } else {
+            logger("- direct processing not done: ".($result['message'] ?? "worker failed").", using web requests");
+        }
+    }
+
+    if (!$direct_done) {
+        if (!load_daily_stats_http($systemid, $reload)) return false;
+    }
+
+    if ($reload !== false) {
+        clear_system_stats($systemid);
+    }
+}
+
+// The daily stats through the app's cleardaily and processdaily web requests
+function load_daily_stats_http($systemid, $reload) {
+    global $system_stats;
+
     if ($reload !== false) {
         // Clearing daily data on data server
         $result = $system_stats->clear_daily($systemid);
@@ -142,8 +177,5 @@ function load_daily_stats_system($meta, $reload) {
     } else {
         logger("- data period: ".$result['data']->days." days");
     }
-
-    if ($reload !== false) {
-        clear_system_stats($systemid);
-    }
+    return true;
 }
