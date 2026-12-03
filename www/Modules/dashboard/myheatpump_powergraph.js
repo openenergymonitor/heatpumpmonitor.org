@@ -791,6 +791,7 @@ function powergraph_draw() {
             if (key == 'immersion_elec' && !show_immersion) show = false;
             if (key == 'heatpump_dhwT' && !show_dhw_temp) show = false;
             if (key == 'heatpump_dhwTargetT' && !show_dhw_temp) show = false;
+            if (key == 'heatpump_error' && !show_air_error) show = false;
             // Empty placeholder, which flot 5 would list in the legend
             if (Array.isArray(powergraph_series[key]) && !powergraph_series[key].length) show = false;
             if (show) powergraph_series_without_key.push(powergraph_series[key]);

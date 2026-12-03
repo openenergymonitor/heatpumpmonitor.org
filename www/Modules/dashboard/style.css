@@ -149,12 +149,22 @@
   font-size: 20px;
 }
 
-#data-error {
-  color: var(--bs-danger);
-  font-size: 14px;
-  font-weight: bold;
-  cursor: pointer;
+/* Air error: a compact alert in the chart foot, with a toggle for the chart markers */
+.hp-air-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px;
+  border: 1px solid var(--bs-danger-border-subtle);
+  border-radius: 4px;
+  background: var(--bs-danger-bg-subtle);
+  color: var(--bs-danger-text-emphasis);
+  font-size: 12px;
+  cursor: help;
 }
+.hp-air-error-label { font-weight: bold; letter-spacing: 0.03em; }
+.hp-air-error-toggle { display: inline-flex; align-items: center; gap: 3px; margin: 0; cursor: pointer; }
+.hp-air-error a { color: inherit; }
 
 /* -- System card: the system form below the totals (concept) ----------------- */
 

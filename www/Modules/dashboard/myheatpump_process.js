@@ -1,5 +1,44 @@
 var immersion_kwh = 0;
 
+// Heat meter air errors in the window: minutes and the electricity used meanwhile.
+// The markers on the chart are off until the user ticks Show on the alert.
+var air_error = { minutes: 0, elec_kwh: 0 };
+var show_air_error = false;
+
+// Show or hide the compact air error alert under the chart.
+// heat_kwh and elec_kwh are the window totals: when given, the alert adds the COP
+// with the electricity used during air errors left out, since no heat was metered then.
+function air_error_update(show, minutes, error_elec_kwh, heat_kwh, elec_kwh) {
+    var alert_el = $("#air-error");
+    if (!show) {
+        alert_el.hide();
+        return;
+    }
+
+    var detail = error_elec_kwh.toFixed(1) + " kWh elec";
+    var title = "Heat meter air issue detected for " + minutes.toFixed(0) + " minutes, using " + error_elec_kwh.toFixed(1) + " kWh electric with no heat metered.";
+
+    if (heat_kwh != null && elec_kwh != null && elec_kwh > error_elec_kwh) {
+        var cop_excl = heat_kwh / (elec_kwh - error_elec_kwh);
+        detail += " \u00b7 COP excl. <b>" + cop_excl.toFixed(2) + "</b>";
+        title += "\nCOP without that electricity: " + cop_excl.toFixed(2) + " (" + heat_kwh.toFixed(0) + " kWh heat / " + (elec_kwh - error_elec_kwh).toFixed(0) + " kWh electric)";
+    }
+
+    $("#air-error-detail").html(detail);
+    alert_el.attr("title", title);
+    $("#air-error-show")[0].checked = show_air_error;
+    alert_el.css("display", "");
+}
+
+$("#air-error-show").change(function () {
+    show_air_error = this.checked;
+    if (viewmode == "bargraph") {
+        bargraph_draw();
+    } else {
+        powergraph_draw();
+    }
+});
+
 function process_error_data() {
 
     var starting_power = parseFloat($("#starting_power").val());
@@ -87,15 +126,11 @@ function process_error_data() {
         }
     }
 
-    var error_div = $("#data-error");
+    // Shown by calculate_window_cops, once the window totals are known
     if (total_error_time > min_error_time) {
-        error_div.show();
-        error_div.attr("title", "Heat meter air issue detected for " + (total_error_time / 60).toFixed(0) + " minutes ("+total_error_elec_kwh.toFixed(3)+" kWh)");
-        $("#error-message").html("Heat meter air issue detected for " + (total_error_time / 60).toFixed(0) + " minutes, see: <a href='https://docs.openenergymonitor.org/heatpumps/removing_air.html'>Removing Air from Heating Systems</a>");
-        $("#error-message").show();
+        air_error = { minutes: total_error_time / 60, elec_kwh: total_error_elec_kwh };
     } else {
-        error_div.hide();
-        $("#error-message").hide();
+        air_error = { minutes: 0, elec_kwh: 0 };
     }
 }
 
@@ -533,8 +568,11 @@ function calculate_window_cops() {
         
         $("#window-cop").html($(".cop_combined").html());
         $("#window-cop").attr("title", $(".cop_combined").attr("title"));
+
+        air_error_update(air_error.minutes > 0, air_error.minutes, air_error.elec_kwh, cop_stats.combined.heat_kwh, cop_stats.combined.elec_kwh);
         
     } else {
+        air_error_update(false);
         $(".cop_combined").html("---");
         $(".cop_when_running").html("---");
         $(".cop_water_heating").html("---");

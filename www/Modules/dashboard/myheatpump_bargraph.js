@@ -50,7 +50,7 @@ function process_daily_data() {
 
 function bargraph_load(start, end) {
 
-    $("#data-error").hide();
+    $("#air-error").hide();
 
     var intervalms = DAY;
     end = Math.ceil(end / intervalms) * intervalms;
@@ -227,6 +227,7 @@ function bargraph_load(start, end) {
 function bargraph_draw() {
 
     bargraph_series = [];
+    $("#air-error").hide();
 
     var elec_kwh_in_window = 0;
     var heat_kwh_in_window = 0;
@@ -331,14 +332,17 @@ function bargraph_draw() {
         }
 
         if (prc_error_air_kwh >= 1) {
-            var error_div = $("#data-error");
-            error_div.show();
-            error_div.attr("title", "Heat meter air issue detected for " + (total_error_air / 60).toFixed(0) + " minutes (" + (total_error_air_elec_kwh).toFixed(1) + " kWh)");
-            
-            bargraph_series.push({
-                data: data["error_air"], color: "#ff0000", yaxis: 4, label: "Error air",
-                points: { show: true }
-            });
+            // Air errors are in the combined electric: the COP without them only holds there
+            let combined = bargraph_mode == "combined";
+            air_error_update(true, total_error_air / 60, total_error_air_elec_kwh,
+                combined ? heat_kwh_in_window : null, combined ? elec_kwh_in_window : null);
+
+            if (show_air_error) {
+                bargraph_series.push({
+                    data: data["error_air"], color: "#ff0000", yaxis: 4, label: "Error air",
+                    points: { show: true }
+                });
+            }
         }
     }
 
