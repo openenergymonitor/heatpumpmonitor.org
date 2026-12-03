@@ -122,8 +122,13 @@
 // Measurements that come from one period carry start_time and end_time;
 // selected days are listed with their timestamps in details.
 //
-// php scripts/measurements/system_measurements.php [systemid] [--full] [--dry-run] [--no-scan] [--json=FILE]
+// The day by day feed scan runs in C (measurements_scan.c, build with make in
+// this directory) where it is built, else in PHP (scan_days_php), with the same
+// results; scan_compare.php checks the two against each other.
+//
+// php scripts/measurements/system_measurements.php [systemid] [--full] [--dry-run] [--no-scan] [--php] [--json=FILE]
 //   --full        rescan every day rather than from the last stored day
+//   --php         scan in PHP even where the C scanner is built
 //   --dry-run     print results, write nothing
 //   --no-scan     skip the feed scan, work out measurements from stored days
 //   --json=FILE   also write the measurements, with details, to FILE
@@ -141,6 +146,7 @@ require "Modules/system/system_stats_model.php";
 $system_stats = new SystemStats($mysqli, $system);
 require "$dir/../feed_scan/phpfina_reader.php";
 require "$dir/heatloss_fit.php";
+require "$dir/scan_c.php";
 
 const VERSION = 20;                  // 2-3: flow temperature fits (since removed),
                                      // 4: flowT_coldest_days replaces the flow temperature fits, 5: 3 coldest days rather than 5,
@@ -226,16 +232,21 @@ const PUMP_MIN_SAMPLES = 360;        // pump-only samples in the latest year for
 const METER_STEADY_S = 600;          // meter_k samples count from this long after a start
 const METER_MIN_SAMPLES = 360;       // running samples in the latest year for meter_k
 
+// scan_compare.php loads this file for its functions only
+if (!defined('MEASUREMENTS_LIB')) {
+
 $only_id = false;
 $full = false;
 $apply = true;
 $scan = true;
 $json_out = false;
+$engine = is_executable(MEASUREMENTS_SCAN_BIN) ? "c" : "php";
 foreach (array_slice($argv, 1) as $arg) {
     if ($arg == "--full") $full = true;
     else if (preg_match('/^--json=(.+)$/', $arg, $mt)) $json_out = $mt[1];
     else if ($arg == "--dry-run") $apply = false;
     else if ($arg == "--no-scan") $scan = false;
+    else if ($arg == "--php") $engine = "php";
     else if (is_numeric($arg)) $only_id = (int) $arg;
     else die("Unknown option $arg\n");
 }
@@ -252,11 +263,12 @@ foreach ($system->list_admin() as $row) {
 
     $days = load_days($mysqli, $systemid);
     if ($scan) {
-        $r = scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz);
+        $used = $engine;
+        $r = scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz, $used);
         if (is_string($r)) {
             print "  scan skipped: $r\n";
         } else {
-            printf("  scanned %d days in %.1fs%s\n", count($r), microtime(true) - $t0, $r ? "" : " (none new)");
+            printf("  scanned %d days in %.1fs%s, %s\n", count($r), microtime(true) - $t0, $r ? "" : " (none new)", $used);
             foreach ($r as $ts => $d) $days[$ts] = $d;
             if ($apply && $r) save_days($mysqli, $systemid, $r);
             if ($apply && $r) $mysqli->query("UPDATE measurement_day SET flowmap = NULL WHERE system_id = $systemid AND flowmap IS NOT NULL AND timestamp < ".
@@ -294,14 +306,40 @@ foreach ($system->list_admin() as $row) {
 }
 if ($json_out) file_put_contents($json_out, json_encode($json));
 
+}   // !MEASUREMENTS_LIB
+
 // ---------------------------------------------------------------------------
 // Feed scan
 // ---------------------------------------------------------------------------
 
 // Scan the system's feeds from the last stored day (or the start with $full)
 // to the end of the data. Returns the scanned days keyed by local midnight, or
-// a reason string when the system can't be scanned.
-function scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz)
+// a reason string when the system can't be scanned. $engine: "c" or "php" to
+// scan with; on return, what was used ("php (note)" where C was asked for but
+// could not be used)
+function scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz, &$engine = "php")
+{
+    $ctx = scan_setup($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz);
+    if (is_string($ctx)) return $ctx;
+    if ($ctx === null) return array();
+
+    $out = null;
+    if ($engine == "c") {
+        $out = scan_days_c($ctx);
+        if (is_string($out)) { $engine = "php ($out)"; $out = null; }
+    }
+    if ($out === null) $out = scan_days_php($ctx);
+    foreach ($ctx['fh'] as $h) fclose($h);
+
+    // Days with no heat data at all are not kept
+    foreach ($out as $ts => $o) if (!$o['data_s']) unset($out[$ts]);
+    return $out;
+}
+
+// What scan_days_php and scan_days_c need: the feeds (meta and open files),
+// the running threshold and the days to scan. A reason string when the system
+// can't be scanned, null when there is nothing new
+function scan_setup($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz)
 {
     $result = $mysqli->query("SELECT app_id FROM system_meta WHERE id = $systemid");
     if (!$result || !($row = $result->fetch_object()) || !$row->app_id) return "no app";
@@ -327,6 +365,7 @@ function scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz)
         if (!$r || !$r->num_rows) continue;
         $m = getmeta(PHPFINA_DIR, $feedid);
         if ($m === false || $m->npoints <= 0) continue;
+        $m->id = $feedid;
         $meta[$k] = $m;
         $fh[$k] = fopen(PHPFINA_DIR."$feedid.dat", 'rb');
     }
@@ -354,7 +393,18 @@ function scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz)
     }
     $date->modify("midnight");
     $end = min($meta["heat"]->end_time, $meta["elec"]->end_time);
-    if ($date->getTimestamp() >= $end) return array();
+    if ($date->getTimestamp() >= $end) { foreach ($fh as $h) fclose($h); return null; }
+
+    return array('meta' => $meta, 'fh' => $fh, 'starting_power' => $starting_power, 'date' => $date, 'end' => $end,
+        'has_events' => $has_events);
+}
+
+// The day by day scan in PHP: the scanned days keyed by local midnight,
+// including days with no heat data
+function scan_days_php($ctx)
+{
+    $meta = $ctx['meta']; $fh = $ctx['fh']; $starting_power = $ctx['starting_power'];
+    $date = clone $ctx['date']; $end = $ctx['end']; $has_events = $ctx['has_events'];
 
     $has_dhw = isset($meta["dhw"]);
     $has_cool = isset($meta["cooling"]);
@@ -505,10 +555,6 @@ function scan_system($mysqli, $emoncms_mysqli, $systemid, $days, $full, $tz)
         roll_windows($bins, $out);
         if (count($bins) > WINDOW_BINS) $bins = array_slice($bins, -(WINDOW_BINS - 1));
     }
-    foreach ($fh as $h) fclose($h);
-
-    // Days with no heat data at all are not kept
-    foreach ($out as $ts => $o) if (!$o['data_s']) unset($out[$ts]);
     return $out;
 }
 
@@ -573,6 +619,9 @@ function roll_windows($bins, &$out)
 //   v:      EVENTS_VERSION
 function scan_events($b, $d0, $d1, $e0, $e1, $sp)
 {
+    // Samples can be NAN. Tests that leave NAN out are written $x != $x || $x <= 0
+    // rather than !($x > 0): PHP 8.5's opcache turns the second into $x <= 0,
+    // which lets NAN through (the same holds in loop_event and half_way)
     $F = $b['flowT']; $R = $b['returnT']; $H = $b['heat']; $E = $b['elec'];
     $D = $b['dhw']; $FR = $b['flowrate']; $RM = $b['roomT'];
     $n = count($F);
@@ -602,9 +651,9 @@ function scan_events($b, $d0, $d1, $e0, $e1, $sp)
         // Heat meter consistency: steady space heating, as pumponly.php
         $mh = 0; $mf = 0; $mc = 0; $on = 0;
         for ($i = 0; $i < $d1; $i++) {
-            if (!($E[$i] >= $sp)) { $on = 0; continue; }
+            if ($E[$i] != $E[$i] || $E[$i] < $sp) { $on = 0; continue; }
             $on++;
-            if ($i < $d0 || $on * 10 < METER_STEADY_S || $dhw($i) || !($H[$i] > 0) || !($FR[$i] > 0)) continue;
+            if ($i < $d0 || $on * 10 < METER_STEADY_S || $dhw($i) || $H[$i] != $H[$i] || $H[$i] <= 0 || $FR[$i] != $FR[$i] || $FR[$i] <= 0) continue;
             $dt = $F[$i] - $R[$i];
             if (!($dt == $dt)) continue;
             $mh += $H[$i]; $mf += $FR[$i] * $dt; $mc++;
@@ -637,9 +686,9 @@ function scan_events($b, $d0, $d1, $e0, $e1, $sp)
     // Emitter fit sums: space heating with the mean water temperature steady
     $shx = 0; $sxx = 0; $ne = 0;
     for ($i = max($d0, 3); $i < min($d1, $n - 3); $i++) {
-        if (!($E[$i] >= $sp) || $dhw($i) || !($H[$i] > 0) || !($X[$i] > 2)) continue;
+        if ($E[$i] != $E[$i] || $E[$i] < $sp || $dhw($i) || $H[$i] != $H[$i] || $H[$i] <= 0 || $X[$i] != $X[$i] || $X[$i] <= 2) continue;
         $dm = ($M[$i + 3] - $M[$i - 3]) / 60;
-        if (!(abs($dm) < EMIT_STEADY)) continue;
+        if ($dm != $dm || abs($dm) >= EMIT_STEADY) continue;
         $p = pow($X[$i], EMIT_N);
         $shx += $H[$i] * $p; $sxx += $p * $p; $ne++;
     }
@@ -647,7 +696,8 @@ function scan_events($b, $d0, $d1, $e0, $e1, $sp)
     // Loop events: the return falls LOOP_STEP_K within 60 s; the flow follows one loop delay later
     $loop = array();
     for ($j = max($e0, EVENT_LOOKBACK); $j < min($e1, $n - 70); $j++) {
-        if (!($R[$j - 1] - $R[$j + 5] >= LOOP_STEP_K) || $R[$j - 2] - $R[$j + 4] >= LOOP_STEP_K) continue;
+        $step = $R[$j - 1] - $R[$j + 5];
+        if ($step != $step || $step < LOOP_STEP_K || $R[$j - 2] - $R[$j + 4] >= LOOP_STEP_K) continue;
         $ev = loop_event($F, $R, $H, $FR, $fr_k, $j);
         if ($ev) $loop[] = array($b['t0'] + $j * 10, r($ev[0], 1), r($ev[1], 2), r($ev[2], 2), r($ev[3], 1));
         $j += 59;
@@ -657,7 +707,7 @@ function scan_events($b, $d0, $d1, $e0, $e1, $sp)
     // while running space heating with heat output, up to START_MAX samples
     $starts = array();
     for ($i = max($e0, 1); $i < min($e1, $n - START_SKIP - START_MAX); $i++) {
-        if (!($E[$i] >= $sp) || !($E[$i - 1] < $sp) || $dhw($i)) continue;
+        if ($E[$i] != $E[$i] || $E[$i] < $sp || $E[$i - 1] != $E[$i - 1] || $E[$i - 1] >= $sp || $dhw($i)) continue;
         $j = $i + START_SKIP;
         $q = 0; $sx = 0; $k = $j;
         if ($M[$j] == $M[$j]) {
@@ -703,7 +753,7 @@ function loop_event($F, $R, $H, $FR, $fr_k, $j)
     $sh = 0; $sdt = 0; $sfr = 0; $nfr = 0;
     for ($i = $a; $i <= $z; $i++) {
         $dt = $F[$i] - $R[$i];
-        if (!($H[$i] > 0) || !($dt >= 3)) return null;
+        if ($H[$i] != $H[$i] || $H[$i] <= 0 || $dt != $dt || $dt < 3) return null;
         $sh += $H[$i]; $sdt += $dt;
         if ($FR !== null && $FR[$i] == $FR[$i]) { $sfr += $FR[$i]; $nfr++; }
     }
@@ -715,7 +765,7 @@ function loop_event($F, $R, $H, $FR, $fr_k, $j)
 function half_way($a, $i0, $level, $i_max)
 {
     for ($i = max($i0, 1); $i < $i_max; $i++) {
-        if (!($a[$i] <= $level)) continue;
+        if ($a[$i] != $a[$i] || $a[$i] > $level) continue;
         if ($a[$i - 1] <= $level) return (float) ($i - 1 >= $i0 ? $i - 1 : $i);
         return $i - 1 + ($a[$i - 1] - $level) / ($a[$i - 1] - $a[$i]);
     }

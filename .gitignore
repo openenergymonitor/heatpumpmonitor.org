@@ -52,3 +52,4 @@ analysis/dhw_detection/feed_map.json
 # compiled episode scanner (build from scripts/feed_scan/steady_episodes_scan.c)
 scripts/feed_scan/steady_episodes_scan
 scripts/daily_processor/mhp_daily
+scripts/measurements/measurements_scan
