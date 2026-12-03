@@ -1,7 +1,9 @@
 <?php
 
-// Fleet episode scan: detect stable steady-state episodes for every public,
-// MID-metered, H4 metering-boundary system and write them to signature_episodes.
+// Fleet episode scan: detect stable steady-state episodes for every public
+// system and write them to signature_episodes. The MID metering and H4
+// metering-boundary filters are left commented out below so all systems are
+// included; re-enable them to restrict the scan.
 //
 // The system list uses the same combined_meta_stats_query filters as
 // find_homes_like_this / hstar_fleet.php. Public visibility (share + published)
@@ -12,8 +14,16 @@
 //
 // Each system's overlapping feed window is scanned at 10s resolution for periods
 // of at least 10 minutes where the compressor is running (elec > MIN_ELEC) and
-// flowT is stable (rolling 10 min stdev below STDEV_MAX). Each episode is
-// collapsed to a single representative point (mean of each feed).
+// flowT is stable. Stability splits the rolling 10 min flowT variation into its
+// two causes: a line is fitted to each window, the stdev of the residuals around
+// it (noise, which averages out in the means) must be below NOISE_MAX, and the
+// fitted slope (trend, which biases them) must be below SLOPE_MAX. The whole
+// episode's slope must also be below SLOPE_MAX. elec and heat must not ramp:
+// their slope relative to their mean must be below POWER_SLOPE_MAX per window
+// and over the episode (heat lags elec, so a ramp biases the COP). Each episode is
+// collapsed to a single representative point (mean of each feed). Gaps shorter
+// than FILL_MAX_S are forward-filled first (as in the myheatpump app), so a
+// single dropped sample does not end an episode.
 //
 // Usage: php steady_episodes_fleet.php [max_systems] [--id=N]
 //   max_systems  0 or omitted = all
@@ -42,19 +52,24 @@ foreach (array_slice($argv, 1) as $arg) {
 
 // Episode detection parameters
 define('WINDOW', 60);          // rolling window: 60 x 10s = 10 minutes
-define('STDEV_MAX', 0.01);     // max flowT standard deviation within the window (°C)
-define('SLOPE_MAX', 0.5);      // max |flowT slope| over the whole episode (°C/hour, 0 = no constraint)
+define('NOISE_MAX', 0.05);     // max flowT residual stdev about the window's fitted line (°C)
+define('SLOPE_MAX', 0.3);      // max |flowT slope| per window and over the whole episode (°C/hour)
+                               // (0.3 is ~2.3x the slope uncertainty of a 10 min window at 0.05 noise)
+define('POWER_SLOPE_MAX', 30); // max |elec| and |heat| slope relative to their mean, per window and
+                               // over the whole episode (%/hour). Heat lags elec by a minute or two,
+                               // so a ramp biases the episode COP: 30 %/h x 1.5 min lag ~ 0.75%.
 define('MIN_ELEC', 100);       // compressor running threshold (W)
 define('BLOCK_SIZE', 86400);   // 10s samples read per block per feed (10 days, ~340kB)
-define('MAX_EPISODES', 4000);     // per-system cap for testing (0 = scan everything)
+define('MAX_EPISODES', 0);     // per-system cap for testing (0 = scan everything)
 define('PHPFINA_DIR', "/var/opt/emoncms/phpfina/");
+define('FILL_MAX_S', 60);      // forward-fill gaps shorter than this (s), e.g. one dropped 30s sample
 
-// 1. Pull the system list: public, MID metered, H4 metering boundary.
+// 1. Pull the system list: all public systems (MID / H4 filters disabled).
 //    (share/published are enforced inside combined_meta_stats_query.)
 $query = array(
     'meta_filters' => array(
-        'mid_metering' => 1,
-        'metering_boundary_code' => 4
+//        'mid_metering' => 1,
+//        'metering_boundary_code' => 4
     ),
     'meta_fields' => array('id', 'hp_manufacturer', 'hp_model', 'hp_output'),
     'stats_fields' => array('combined_data_length'),
@@ -127,8 +142,10 @@ print "\n";
 //
 // Efficiency: feeds are read in large blocks (one fread + unpack per feed per
 // ~10 days) and the rolling window uses a ring buffer with running sum and
-// sum-of-squares, so the per-sample cost is O(1). Variance is compared against
-// STDEV_MAX squared to avoid sqrt in the hot loop. Episode means are recovered
+// sum-of-squares, so the per-sample cost is O(1). The window's fitted slope and
+// residual variance come from the running flowT sums (sum, sum of squares, sum
+// of index x flowT); variance is compared against NOISE_MAX squared to avoid
+// sqrt in the hot loop. Episode means are recovered
 // by differencing running totals at episode start and end.
 function scan_system_episodes($mysqli, $emoncms_mysqli, $system_id)
 {
@@ -179,10 +196,13 @@ function scan_system_episodes($mysqli, $emoncms_mysqli, $system_id)
         $meta[$key] = $m;
     }
 
-    // Overlapping window across feeds: latest start, earliest end.
+    // Scan window: overlap of the required feeds (elec, flowT) only. Optional
+    // feeds read as NAN outside their own range and are excluded from the means,
+    // so a short roomT or outsideT feed doesn't truncate the scan.
     $latest_start_time = 0;
     $earliest_end_time = PHP_INT_MAX;
-    foreach ($meta as $m) {
+    foreach (array("heatpump_elec", "heatpump_flowT") as $key) {
+        $m = $meta[$key];
         if ($m->start_time > $latest_start_time) $latest_start_time = $m->start_time;
         if ($m->end_time < $earliest_end_time) $earliest_end_time = $m->end_time;
     }
@@ -194,12 +214,19 @@ function scan_system_episodes($mysqli, $emoncms_mysqli, $system_id)
     // intdiv keeps it an integer sample offset when feeds aren't interval-aligned.
     $fh = array();
     foreach ($meta as $key => $m) {
-        $pos = intdiv($latest_start_time - $m->start_time, $m->interval);
+        $pos = max(0, intdiv($latest_start_time - $m->start_time, $m->interval));
         $fh[$key] = fopen(PHPFINA_DIR.$feedids[$key].".dat", 'rb');
         fseek($fh[$key], $pos * 4);
     }
 
-    $var_max = STDEV_MAX * STDEV_MAX;
+    $var_max = NOISE_MAX * NOISE_MAX;
+    // Window line fit constants, x = 0..WINDOW-1 within the window
+    $wsx = WINDOW * (WINDOW - 1) / 2;
+    $wsxx = (WINDOW - 1) * WINDOW * (2 * WINDOW - 1) / 6;
+    $wden = WINDOW * $wsxx - $wsx * $wsx;
+    $wvar_x = $wsxx / WINDOW - ($wsx / WINDOW) * ($wsx / WINDOW);
+    $wslope_max = SLOPE_MAX / 360.0;   // °C per 10s sample
+    $pslope_max = POWER_SLOPE_MAX / 100.0 / 360.0;   // fraction of mean per 10s sample
     $keys = array_keys($feedids);
     $F = count($keys);
     $KE = array_search("heatpump_elec", $keys);
@@ -214,15 +241,17 @@ function scan_system_episodes($mysqli, $emoncms_mysqli, $system_id)
     $win_sum = array_fill(0, $F, 0.0); $win_n = array_fill(0, $F, 0);
     $run_sum = array_fill(0, $F, 0.0); $run_n = array_fill(0, $F, 0);
     $win_sumsq = 0.0; $run_sumsq = 0.0;   // flowT only, for stdev
-    $win_sumxy = 0.0; $run_sumxy = 0.0;   // flowT only, sum of (run index * flowT) for slope
+    // per feed sum of (run index * value), for slopes (NANs skipped, as in the sums)
+    $win_sumxy = array_fill(0, $F, 0.0); $run_sumxy = array_fill(0, $F, 0.0);
     $run_len = 0;
 
     $episodes = array();
     $total_stable = 0;
     $rejected_slope = 0;
+    $rejected_power = 0;
     $ep = false;
 
-    $close_episode = function() use (&$episodes, &$ep, &$total_stable, &$rejected_slope, $keys, $F, $KF, $latest_start_time) {
+    $close_episode = function() use (&$episodes, &$ep, &$total_stable, &$rejected_slope, &$rejected_power, $keys, $F, $KE, $KF, $KH, $latest_start_time) {
         $n_samples = $ep['last_i'] - $ep['start_i'] + 1;
         $e = array(
             "start_time" => $latest_start_time + $ep['start_i'] * 10,
@@ -239,31 +268,51 @@ function scan_system_episodes($mysqli, $emoncms_mysqli, $system_id)
         $mean = $e["heatpump_flowT"];
         $var = ($ep['end_sumsq'] - $ep['start_sumsq']) / $nf - $mean * $mean;
         $e["flowT_stdev"] = $var > 0 ? sqrt($var) : 0.0;
-        // flowT slope over the whole episode: least squares fit against sample index.
-        // sum_xy is shifted so x runs 0..n-1 within the episode, which keeps the
-        // sums well conditioned; sum_x and sum_x2 then have closed forms.
+        // Slope of feed f over the whole episode (per sample): least squares fit
+        // against sample index. sum_xy is shifted so x runs 0..n-1 within the
+        // episode, which keeps the sums well conditioned; sum_x and sum_x2 then
+        // have closed forms. Requires the feed to have no gaps in the episode.
         $n = $n_samples;
-        $sum_y = $ep['end_sum'][$KF] - $ep['start_sum'][$KF];
-        $sum_xy = ($ep['end_sumxy'] - $ep['start_sumxy']) - $ep['start_g'] * $sum_y;
         $sum_x = $n * ($n - 1) / 2;
         $sum_x2 = ($n - 1) * $n * (2 * $n - 1) / 6;
         $den = $n * $sum_x2 - $sum_x * $sum_x;
-        $slope = $den > 0 ? ($n * $sum_xy - $sum_x * $sum_y) / $den : 0.0;  // °C per sample
-        $e["flowT_slope"] = $slope * 360.0;  // °C per hour (360 x 10s samples per hour)
+        $episode_slope = function ($f) use ($ep, $n, $sum_x, $den) {
+            $sum_y = $ep['end_sum'][$f] - $ep['start_sum'][$f];
+            $sum_xy = ($ep['end_sumxy'][$f] - $ep['start_sumxy'][$f]) - $ep['start_g'] * $sum_y;
+            return $den > 0 ? ($n * $sum_xy - $sum_x * $sum_y) / $den : 0.0;
+        };
+        $e["flowT_slope"] = $episode_slope($KF) * 360.0;  // °C per hour (360 x 10s samples per hour)
+
+        // elec and heat slope relative to their mean (%/h); heat only if gap free
+        $elec_slope = $e["heatpump_elec"] > 0 ? $episode_slope($KE) * 360.0 / $e["heatpump_elec"] * 100.0 : 0.0;
+        $heat_slope = 0.0;
+        if ($KH !== false && ($ep['end_n'][$KH] - $ep['start_n'][$KH]) == $n && $e["heatpump_heat"] > 0) {
+            $heat_slope = $episode_slope($KH) * 360.0 / $e["heatpump_heat"] * 100.0;
+        }
 
         $e["dT"] = isset($e["heatpump_returnT"]) ? $e["heatpump_flowT"] - $e["heatpump_returnT"] : NAN;
         $e["cop"] = (isset($e["heatpump_heat"]) && $e["heatpump_elec"] > 0) ? $e["heatpump_heat"] / $e["heatpump_elec"] : NAN;
         $ep = false;
 
-        // optional constraint: reject episodes with too much overall slope
-        if (SLOPE_MAX > 0 && abs($e["flowT_slope"]) > SLOPE_MAX) {
+        // reject episodes whose overall slope is too high (every window can pass
+        // while the episode as a whole still drifts)
+        if (abs($e["flowT_slope"]) > SLOPE_MAX) {
             $rejected_slope++;
+            return;
+        }
+        // likewise for elec and heat ramps
+        if (abs($elec_slope) > POWER_SLOPE_MAX || abs($heat_slope) > POWER_SLOPE_MAX) {
+            $rejected_power++;
             return;
         }
 
         $episodes[] = $e;
         $total_stable += $e["duration"];
     };
+
+    // Per-feed forward-fill state, carried across blocks
+    $fill_state = array();
+    for ($f=0; $f<$F; $f++) $fill_state[$f] = array('gap' => 0, 'value' => NAN);
 
     $scan_start = microtime(true);
 
@@ -275,6 +324,8 @@ function scan_system_episodes($mysqli, $emoncms_mysqli, $system_id)
         $data = array();
         for ($f=0; $f<$F; $f++) {
             $data[$f] = load_block($fh[$keys[$f]], $meta[$keys[$f]], $block_t0, $block_n);
+            // fill short dropouts so a single missed sample doesn't break a run
+            fill_nulls($data[$f], $block_n, $fill_state[$f]);
         }
 
         for ($j=0; $j<$block_n; $j++, $i++) {
@@ -297,38 +348,63 @@ function scan_system_episodes($mysqli, $emoncms_mysqli, $system_id)
                 $pos = $run_len % WINDOW;
                 $full = $run_len >= WINDOW;
 
-                // flowT sum of squares and sum of (run index * flowT) for stdev and slope
+                // flowT sum of squares for stdev
                 // (evict before the ring slot is overwritten below; the evicted sample
                 //  was pushed WINDOW samples ago so its run index is run_len - WINDOW)
                 if ($full) {
                     $old = $ring[$KF][$pos];
                     $win_sumsq -= $old * $old;
-                    $win_sumxy -= ($run_len - WINDOW) * $old;
                 }
                 $win_sumsq += $flowT * $flowT;
                 $run_sumsq += $flowT * $flowT;
-                $win_sumxy += $run_len * $flowT;
-                $run_sumxy += $run_len * $flowT;
 
+                // per feed sums, counts and sum of (run index * value) for slopes
                 for ($f=0; $f<$F; $f++) {
                     if ($full) {
                         $old = $ring[$f][$pos];
-                        if ($old == $old) { $win_sum[$f] -= $old; $win_n[$f]--; }
+                        if ($old == $old) {
+                            $win_sum[$f] -= $old; $win_n[$f]--;
+                            $win_sumxy[$f] -= ($run_len - WINDOW) * $old;
+                        }
                     }
                     $v = $data[$f][$j];
                     $ring[$f][$pos] = $v;
                     if ($v == $v) {
                         $win_sum[$f] += $v; $win_n[$f]++;
                         $run_sum[$f] += $v; $run_n[$f]++;
+                        $win_sumxy[$f] += $run_len * $v;
+                        $run_sumxy[$f] += $run_len * $v;
                     }
                 }
                 $run_len++;
 
                 if ($run_len >= WINDOW) {
-                    $mean = $win_sum[$KF] / WINDOW;
+                    // Fit a line to flowT over the window: slope b (°C/sample) and
+                    // residual variance (raw variance minus the part the line explains).
+                    // win_sumxy is indexed by run position, so shift x to start at 0.
+                    $g0 = $run_len - WINDOW;
+                    $sy = $win_sum[$KF];
+                    $sxy = $win_sumxy[$KF] - $g0 * $sy;
+                    $mean = $sy / WINDOW;
                     $var = $win_sumsq / WINDOW - $mean * $mean;
+                    $b = (WINDOW * $sxy - $wsx * $sy) / $wden;
+                    $res_var = $var - $b * $b * $wvar_x;
+                    $stable = $res_var < $var_max && abs($b) < $wslope_max;
 
-                    if ($var < $var_max) {
+                    // elec and heat must not ramp: |slope| < POWER_SLOPE_MAX of the
+                    // window mean (heat only checked if the window has no gaps)
+                    if ($stable) {
+                        $sy = $win_sum[$KE];
+                        $b = (WINDOW * ($win_sumxy[$KE] - $g0 * $sy) - $wsx * $sy) / $wden;
+                        $stable = abs($b) < $pslope_max * $sy / WINDOW;
+                    }
+                    if ($stable && $KH !== false && $win_n[$KH] == WINDOW) {
+                        $sy = $win_sum[$KH];
+                        $b = (WINDOW * ($win_sumxy[$KH] - $g0 * $sy) - $wsx * $sy) / $wden;
+                        $stable = abs($b) < $pslope_max * $sy / WINDOW;
+                    }
+
+                    if ($stable) {
                         // window [i-59, i] is stable
                         if ($ep && ($i - $ep['last_i']) < WINDOW) {
                             // overlaps / nearly adjacent to the open episode: extend it
@@ -339,17 +415,18 @@ function scan_system_episodes($mysqli, $emoncms_mysqli, $system_id)
                         } else {
                             if ($ep) $close_episode();
                             // run totals minus window totals = totals at the window start
-                            $start_sum = array(); $start_n = array();
+                            $start_sum = array(); $start_n = array(); $start_sumxy = array();
                             for ($f=0; $f<$F; $f++) {
                                 $start_sum[$f] = $run_sum[$f] - $win_sum[$f];
                                 $start_n[$f] = $run_n[$f] - $win_n[$f];
+                                $start_sumxy[$f] = $run_sumxy[$f] - $win_sumxy[$f];
                             }
                             $ep = array(
                                 'start_i' => $i - (WINDOW - 1), 'last_i' => $i,
                                 'start_g' => $run_len - WINDOW,   // run index of the first episode sample
                                 'start_sum' => $start_sum, 'start_n' => $start_n,
                                 'start_sumsq' => $run_sumsq - $win_sumsq,
-                                'start_sumxy' => $run_sumxy - $win_sumxy,
+                                'start_sumxy' => $start_sumxy,
                                 'end_sum' => $run_sum, 'end_n' => $run_n,
                                 'end_sumsq' => $run_sumsq,
                                 'end_sumxy' => $run_sumxy
@@ -366,10 +443,10 @@ function scan_system_episodes($mysqli, $emoncms_mysqli, $system_id)
                 if ($run_len > 0) {
                     $run_len = 0;
                     $run_sumsq = 0.0; $win_sumsq = 0.0;
-                    $run_sumxy = 0.0; $win_sumxy = 0.0;
                     for ($f=0; $f<$F; $f++) {
                         $run_sum[$f] = 0.0; $run_n[$f] = 0;
                         $win_sum[$f] = 0.0; $win_n[$f] = 0;
+                        $run_sumxy[$f] = 0.0; $win_sumxy[$f] = 0.0;
                     }
                 }
             }
@@ -392,6 +469,7 @@ function scan_system_episodes($mysqli, $emoncms_mysqli, $system_id)
         'npoints'       => $npoints,
         'total_stable'  => $total_stable,
         'rejected_slope' => $rejected_slope,
+        'rejected_power' => $rejected_power,
         'elapsed'       => microtime(true) - $scan_start
     );
 }
