@@ -54,6 +54,13 @@ function installer_controller() {
             return $installer_model->unmatched();
         }
 
+        // Rename systems using a variant spelling to a registered installer
+        if ($route->action == "merge" && $session['admin']) {
+            $from = post('from', true);
+            $to_id = (int) post('to', true);
+            return $installer_model->merge($from, $to_id, (int) $session['userid']);
+        }
+
         // Load logo from URL
         if ($route->action == "load_logo" && $session['admin']) {
             $url = post('url', true);
