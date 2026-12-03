@@ -132,7 +132,10 @@ while (count($jobs) || count($running)) {
         $result = count($lines) ? json_decode(end($lines), true) : null;
 
         if (!is_array($result) || empty($result['success'])) {
-            $message = is_array($result) && isset($result['message']) ? $result['message'] : "worker failed: ".trim($buf);
+            // The worker's stderr (e.g. a stack trace) has already gone to the
+            // terminal, so the log and summary keep only the first line
+            $first = count($lines) ? trim($lines[0]) : "no output";
+            $message = is_array($result) && isset($result['message']) ? $result['message'] : "worker failed: ".substr($first, 0, 200);
             logger("System $systemid (app {$row->app_id}): ERROR $message");
             $failed[$systemid] = $message;
             continue;

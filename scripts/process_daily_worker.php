@@ -32,6 +32,10 @@ if (!is_file("$emoncms_dir/Lib/load_emoncms.php")) done(array("success" => false
 
 // Sets up $settings, $mysqli and $redis for emoncms, and moves into its directory
 require "$emoncms_dir/Lib/load_emoncms.php";
+// emoncms's shared functions (tr(), get(), ...), which the web front end always
+// loads: virtual feeds, for one, read through the process module, which calls
+// tr(). Only function definitions, as emoncms_mqtt.php also loads it
+require_once "core.php";
 
 require_once "Modules/app/app_model.php";
 $appconfig = new AppConfig($mysqli, array());
