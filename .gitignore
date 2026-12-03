@@ -48,3 +48,6 @@ analysis/performance_prediction/histograms/
 analysis/dhw_detection/output/
 analysis/dhw_detection/.venv/
 analysis/dhw_detection/feed_map.json
+
+# compiled episode scanner (build from scripts/feed_scan/steady_episodes_scan.c)
+scripts/feed_scan/steady_episodes_scan
