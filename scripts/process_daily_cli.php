@@ -92,6 +92,9 @@ if ($single_system && !count($jobs)) {
 
 // Run the workers, up to $parallel at once. Each one's output is a single
 // line of JSON, so it is read once the worker has exited.
+define('PROGRESS_S', 30);    // seconds between progress lines
+$last_progress = microtime(true);
+
 $running = array();
 $done = 0;
 $failed = array();
@@ -115,6 +118,18 @@ while (count($jobs) || count($running)) {
     }
 
     usleep(100000);
+
+    // Progress every PROGRESS_S: each running system's days saved so far (on a
+    // reload the count starts from 0; otherwise it includes the days already stored)
+    if (microtime(true) - $last_progress >= PROGRESS_S) {
+        $last_progress = microtime(true);
+        foreach ($running as $job) {
+            $result = $emoncms_mysqli->query("SELECT COUNT(*) AS n FROM myheatpump_daily_stats WHERE `id`=".(int) $job['row']->app_id);
+            $n = ($result && $r = $result->fetch_object()) ? (int) $r->n : 0;
+            logger(sprintf("  ... system %d (app %d): %d days saved, %.0fs",
+                $job['row']->id, $job['row']->app_id, $n, microtime(true) - $job['start']));
+        }
+    }
 
     foreach ($running as $k => $job) {
         $running[$k]['buf'] .= stream_get_contents($job['out']);
