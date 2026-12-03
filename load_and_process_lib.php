@@ -1,0 +1,182 @@
+<?php
+
+// Stats steps shared by load_and_process_cli.php and scripts/process_daily_cli.php:
+// after a system's daily stats are in myheatpump_daily_stats, these build its
+// rolling (all, last 365/90/30/7 days) and monthly stats tables.
+//
+// They use the globals the including script sets up: $mysqli, $emoncms_mysqli,
+// $user, $system, $system_stats and $starttimer.
+
+// Remove a system's rolling and monthly stats, before they are rebuilt on a
+// reload (so months no longer in the daily data don't linger)
+function clear_system_stats($systemid) {
+    global $mysqli;
+    $systemid = (int) $systemid;
+    $mysqli->query("DELETE FROM system_stats_all_v2 WHERE `id`='$systemid'");
+    $mysqli->query("DELETE FROM system_stats_last365_v2 WHERE `id`='$systemid'");
+    $mysqli->query("DELETE FROM system_stats_last90_v2 WHERE `id`='$systemid'");
+    $mysqli->query("DELETE FROM system_stats_last30_v2 WHERE `id`='$systemid'");
+    $mysqli->query("DELETE FROM system_stats_last7_v2 WHERE `id`='$systemid'");
+    $mysqli->query("DELETE FROM system_stats_monthly_v2 WHERE `id`='$systemid'");
+}
+
+function process_rolling_stats($systemlist, $single_system, $reload) {
+    global $mysqli, $user, $system, $system_stats;
+
+    $date = new DateTime();
+    $date->setTimezone(new DateTimeZone('Europe/London'));
+    $date->modify("midnight");
+    $end = $date->getTimestamp()+(3600*24);
+
+    $date->modify("-7 days");
+    $start_last7 = $date->getTimestamp();
+
+    $date->setTimestamp($end);
+    $date->modify("-30 days");
+    $start_last30 = $date->getTimestamp();
+
+    $date->setTimestamp($end);
+    $date->modify("-90 days");
+    $start_last90 = $date->getTimestamp();
+
+    $date->setTimestamp($end);
+    $date->modify("-365 days");
+    $start_last365 = $date->getTimestamp();
+
+    require_once "Modules/system/design_estimates_model.php";
+    $design_estimates = new DesignEstimates($system_stats, false, $mysqli);
+
+    $processed_systems = 0;
+    
+    foreach ($systemlist as $row) {
+        $systemid = $row->id;
+        if ($single_system && $systemid!=$single_system) continue;
+        
+        $userid = (int) $row->userid;
+        if ($user_data = $user->get($userid)) {
+
+            $processed_systems ++;
+
+            // ALL
+            $stats = $system_stats->process_from_daily($systemid,false,false);
+            if ($stats == false) continue;
+            $mysqli->query("DELETE FROM system_stats_all_v2 WHERE id=$systemid");
+            $system_stats->save_stats_table('system_stats_all_v2',$stats);
+        
+            // Last 365 days
+            $stats = $system_stats->process_from_daily($systemid,$start_last365,$end);
+            if ($stats == false) continue;
+            $mysqli->query("DELETE FROM system_stats_last365_v2 WHERE id=$systemid");
+            $system_stats->save_stats_table('system_stats_last365_v2',$stats);
+
+            // MCS 031 fields in system_meta are based on the last 365 days
+            $design_estimates->update_meta($systemid);
+
+            // Last 90 days
+            $stats = $system_stats->process_from_daily($systemid,$start_last90,$end);
+            if ($stats == false) continue;
+            $mysqli->query("DELETE FROM system_stats_last90_v2 WHERE id=$systemid");
+            $system_stats->save_stats_table('system_stats_last90_v2',$stats);
+
+            // Last 30 days
+            $stats = $system_stats->process_from_daily($systemid,$start_last30,$end);
+            if ($stats == false) continue;
+            $mysqli->query("DELETE FROM system_stats_last30_v2 WHERE id=$systemid");
+            $system_stats->save_stats_table('system_stats_last30_v2',$stats);
+
+            // Last 7 days
+            $stats = $system_stats->process_from_daily($systemid,$start_last7,$end);
+            if ($stats == false) continue;
+            $mysqli->query("DELETE FROM system_stats_last7_v2 WHERE id=$systemid");
+            $system_stats->save_stats_table('system_stats_last7_v2',$stats);
+            
+                      
+        }
+    }
+    logger("- processed rolling systems: ".$processed_systems);
+}
+
+function process_monthly_stats($systemlist, $single_system, $reload) {
+    global $mysqli, $emoncms_mysqli, $user, $system, $system_stats;
+    
+    $date = new DateTime();
+    $date->setTimezone(new DateTimeZone('Europe/London'));
+    $date->modify("midnight");
+    $end = $date->getTimestamp();
+
+    $date->modify("-30 days");
+    $start_last30 = $date->getTimestamp();
+
+    $date->setTimestamp($end);
+    $date->modify("-365 days");
+    $start_last365 = $date->getTimestamp();
+
+    $processed_systems = 0;
+    
+    foreach ($systemlist as $row) {
+        $systemid = $row->id;
+        if ($single_system && $systemid!=$single_system) continue;
+        
+        $userid = (int) $row->userid;
+        if ($user_data = $user->get($userid)) {
+            
+            $appid = $system_stats->get_app_id($systemid);
+            
+            // Get earliest day of data for this system
+            $result = $emoncms_mysqli->query("SELECT MIN(timestamp) AS start FROM myheatpump_daily_stats WHERE `id` = '$appid'");
+            $row = $result->fetch_object();
+            $data_start = $row->start;
+            if ($data_start == null) {
+                continue;
+            }
+
+            // Get last day of data for this system
+            $result = $emoncms_mysqli->query("SELECT MAX(timestamp) AS end FROM myheatpump_daily_stats WHERE `id` = '$appid'");
+            $row = $result->fetch_object();
+            $data_end = $row->end;
+            if ($data_end == null) {
+                continue;
+            }
+
+            $date->setTimestamp($data_start);
+            // modify to start of month
+            $date->modify("midnight first day of this month");
+            $start = $date->getTimestamp();
+            $start_str = $date->format("Y-m-d");
+            $date->modify("+1 month");
+            $end = $date->getTimestamp();
+            $end_str = $date->format("Y-m-d");
+
+            // for each month
+            while ($start < $data_end) {
+
+                $stats = $system_stats->process_from_daily($systemid,$start,$end);
+                if ($stats == false) {
+                    logger("No data for system $systemid");
+                    break;
+                }
+                
+                $mysqli->query("DELETE FROM system_stats_monthly_v2 WHERE id=$systemid AND timestamp=$start");
+                $system_stats->save_stats_table('system_stats_monthly_v2',$stats);
+
+                $start = $end;
+                $date->modify("+1 month");
+                $end = $date->getTimestamp();
+                $start_str = $end_str;
+                $end_str = $date->format("Y-m-d");
+
+            }
+            
+            $processed_systems ++;
+        }
+    }
+    logger("- processed monthly systems: ".$processed_systems);
+
+    global $starttimer;
+    $elapsed = time()-$starttimer;
+    logger("- time elapsed: ".$elapsed);
+}
+
+function logger($message) {
+    print $message."\n";
+}
