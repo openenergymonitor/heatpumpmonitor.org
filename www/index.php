@@ -221,8 +221,18 @@ switch ($route->format) {
         
     case "json":
         header('Content-Type: application/json');
-        echo json_encode($output);   
-        break; 
+        header('Vary: Accept-Encoding');
+        $json = json_encode($output);
+        // Gzip JSON for clients that accept it: Apache's default mod_deflate
+        // config leaves application/json uncompressed, and the large responses
+        // (signature/list, timeseries/data, stats) shrink 5-10x.
+        if (strlen($json) > 1024 && !headers_sent() && !ini_get('zlib.output_compression')
+            && isset($_SERVER['HTTP_ACCEPT_ENCODING']) && stripos($_SERVER['HTTP_ACCEPT_ENCODING'], 'gzip') !== false) {
+            header('Content-Encoding: gzip');
+            $json = gzencode($json, 6);
+        }
+        echo $json;
+        break;
         
     case "text":
         header('Content-Type: text/plain');
