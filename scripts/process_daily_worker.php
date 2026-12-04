@@ -17,14 +17,18 @@
 // It loads emoncms (not heatpumpmonitor), so it runs as its own process: the
 // two codebases both define a User class, $settings and EMONCMS_EXEC.
 //
-// Usage: HPMON_READKEY=<readkey> php process_daily_worker.php <app_id> [--clear] [--php]
-//   --clear  delete the app's daily stats first, so every day is processed
-//            again (otherwise processing continues from the last day stored)
-//   --php    use the app's PHP even where the C processor could be used
+// Usage: HPMON_READKEY=<readkey> php process_daily_worker.php <app_id> [--clear] [--php|--c-only]
+//   --clear   delete the app's daily stats first, so every day is processed
+//             again (otherwise processing continues from the last day stored)
+//   --php     use the app's PHP even where the C processor could be used
+//   --c-only  skip the app (changing nothing, not even --clear) if the C
+//             processor can't be used for it; and don't fall back to PHP if C
+//             fails part way
 //
 // Prints one line of JSON: success, app_id, cleared, engine, c_note, days,
 // days_processed, days_left, processing_time; or success false and a message
-// (wrong_host true if the read key check failed: nothing was changed).
+// (wrong_host true if the read key check failed: nothing was changed); or, with
+// --c-only, success true, skipped true and c_note saying why.
 // Emoncms is loaded from EMONCMS_DIR (default /var/www/emoncms).
 
 if (php_sapi_name() != 'cli') die("This script can only be run from the command line\n");
@@ -38,6 +42,8 @@ $app_id = isset($argv[1]) ? (int) $argv[1] : 0;
 if ($app_id < 1) done(array("success" => false, "message" => "usage: process_daily_worker.php <app_id> [--clear]"));
 $clear = in_array("--clear", array_slice($argv, 2));
 $force_php = in_array("--php", array_slice($argv, 2));
+$c_only = in_array("--c-only", array_slice($argv, 2));
+if ($force_php && $c_only) done(array("success" => false, "message" => "--php and --c-only together"));
 $readkey = (string) getenv('HPMON_READKEY');
 if ($readkey === "") done(array("success" => false, "message" => "HPMON_READKEY not set"));
 
@@ -80,6 +86,16 @@ require_once "Modules/app/apps/OpenEnergyMonitor/myheatpump/myheatpump_process.p
 require_once "Modules/app/apps/OpenEnergyMonitor/myheatpump/myheatpump_model.php";
 $myheatpump = new MyHeatPump($mysqli, $redis, $feed, $appconfig, $timezone);
 
+require_once __DIR__."/daily_processor/daily_processor.php";
+$phpfina_dir = $settings['feed']['phpfina']['datadir'] ?? null;
+
+// --c-only: skip, before anything is changed, if C can't be used
+if ($c_only) {
+    $why = mhp_c_unavailable($appconfig, $feed, $app_id, $phpfina_dir);
+    if ($why !== null) done(array("success" => true, "skipped" => true, "app_id" => $app_id, "c_note" => $why,
+        "days_processed" => 0, "processing_time" => 0));
+}
+
 // cleardaily
 if ($clear) {
     $mysqli->query("DELETE FROM myheatpump_daily_stats WHERE `id`='$app_id'");
@@ -87,19 +103,18 @@ if ($clear) {
 
 // processdaily, with no time limit: in C where it can be, otherwise (or if C
 // fails part way, carrying on from the days it saved) the app's PHP
-require_once __DIR__."/daily_processor/daily_processor.php";
 $engine = "php";
 $c_note = null;
 if ($force_php) {
     $c_note = "--php";
     $result = null;
 } else {
-    $result = mhp_c_process_daily($myheatpump, $appconfig, $feed, $mysqli, $app_id, $timezone,
-        $settings['feed']['phpfina']['datadir'] ?? null);
+    $result = mhp_c_process_daily($myheatpump, $appconfig, $feed, $mysqli, $app_id, $timezone, $phpfina_dir);
     if (is_string($result)) {
         $c_note = $result;
         $result = null;
     } else if (!empty($result['c_failed'])) {
+        if ($c_only) done(array("success" => false, "message" => "C failed (".$result['message']."), ".$result['days_processed']." days saved", "c_note" => $result['message']));
         $c_note = $result['message'];
         $result = null;
     } else {

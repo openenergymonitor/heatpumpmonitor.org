@@ -16,11 +16,13 @@
 // changing anything); the rest go through load_and_process_cli.php. Takes the same lock as
 // load_and_process_cli.php, so the two never run at once.
 //
-// Usage: php scripts/process_daily_cli.php [systemid|0] [all] [--parallel=N]
+// Usage: php scripts/process_daily_cli.php [systemid|0] [all] [--parallel=N] [--c-only]
 //   systemid    one system (0 or omitted: every matching system)
 //   all         reload: clear the daily stats and process every day again
 //               (otherwise only days since the last one stored)
 //   --parallel  systems processed at once (default 1)
+//   --c-only    only systems the C processor can do (all sample feeds PHPFina);
+//               the rest are skipped and left as they are, even with all
 
 $dir = dirname(__DIR__);
 chdir("$dir/www");
@@ -48,9 +50,11 @@ require "$dir/load_and_process_lib.php";
 $single_system = 0;
 $reload = false;
 $parallel = 1;
+$c_only = false;
 foreach (array_slice($argv, 1) as $arg) {
     if ($arg == "all") $reload = true;
     else if (preg_match('/^--parallel=(\d+)$/', $arg, $m)) $parallel = max(1, (int) $m[1]);
+    else if ($arg == "--c-only") $c_only = true;
     else if (is_numeric($arg)) $single_system = (int) $arg;
     else die("Unknown option $arg\n");
 }
@@ -65,6 +69,7 @@ logger("- directory: $dir");
 logger($single_system ? "- single system: $single_system" : "- all systems on this emoncms");
 logger($reload ? "- reload all" : "- load new data only");
 logger("- parallel: $parallel");
+if ($c_only) logger("- C only: systems that need PHP are skipped");
 
 $emoncms_host = daily_host_of($settings['emoncms_host']);
 logger("- emoncms host: $emoncms_host");
@@ -92,12 +97,13 @@ $done = 0;
 $failed = array();
 $days_total = 0;
 $engines = array("c" => 0, "php" => 0);
+$skipped = array();
 
 while (count($jobs) || count($running)) {
 
     while (count($running) < $parallel && count($jobs)) {
         $row = array_shift($jobs);
-        $w = start_daily_worker($row, $reload);
+        $w = start_daily_worker($row, $reload, $c_only);
         if ($w === false) {
             logger("System {$row->id}: could not start the worker");
             $failed[$row->id] = "could not start the worker";
@@ -142,6 +148,12 @@ while (count($jobs) || count($running)) {
             continue;
         }
 
+        if (!empty($result['skipped'])) {
+            $skipped[$systemid] = $result['c_note'] ?? "";
+            logger("System $systemid (app {$row->app_id}): ".daily_worker_summary($result));
+            continue;
+        }
+
         $days_total += $result['days_processed'];
         $engines[($result['engine'] ?? "") == "c" ? "c" : "php"]++;
         logger("System $systemid (app {$row->app_id}): ".daily_worker_summary($result));
@@ -155,5 +167,5 @@ while (count($jobs) || count($running)) {
 }
 
 logger("----------------------------------");
-logger("Systems processed: $done (C {$engines['c']}, PHP {$engines['php']}), days: $days_total, failed: ".count($failed).", time: ".(time() - $starttimer)."s");
+logger("Systems processed: $done (C {$engines['c']}, PHP {$engines['php']}), days: $days_total, skipped: ".count($skipped).", failed: ".count($failed).", time: ".(time() - $starttimer)."s");
 foreach ($failed as $id => $message) logger("  $id: $message");

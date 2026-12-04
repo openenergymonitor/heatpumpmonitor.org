@@ -62,6 +62,19 @@ function mhp_c_run($feed, $app, $reader, $feed_lines, $days, $starting_power, $p
     return true;
 }
 
+// Why the C path can't be used for app $id, or null if it can. Reads feed meta
+// only: changes nothing.
+function mhp_c_unavailable($appconfig, $feed, $id, $phpfina_dir) {
+    if (!is_executable(MHP_DAILY_BIN)) return "C processor not built (make -C ".__DIR__.")";
+    if (!$phpfina_dir) return "no PHPFina data directory in the emoncms settings";
+    $app = $appconfig->get_app_by_id((int) $id);
+    if (!$app) return "app $id not found";
+    $reader = new MyHeatPumpFeedReader($feed, $phpfina_dir);
+    $feed_lines = mhp_c_feed_lines($app, $reader);
+    $reader->close();
+    return is_array($feed_lines) ? null : $feed_lines;
+}
+
 // MyHeatPump::process_daily($id) with no time limit, the days computed in C.
 // Returns what process_daily returns, or a string saying why the C path can't
 // be used for this app (nothing has been changed then: call process_daily). If

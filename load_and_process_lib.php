@@ -35,13 +35,14 @@ function direct_daily_possible($row) {
 // Start the worker for a system: function JIT (for the PHP path), under nice as
 // this is a live server; the read key goes in the environment, not the command
 // line. Returns array(process, stdout pipe) or false.
-function start_daily_worker($row, $reload) {
+function start_daily_worker($row, $reload, $c_only = false) {
     $cmd = array();
     if (is_executable("/usr/bin/nice")) $cmd = array("/usr/bin/nice", "-n", "10");
     $cmd = array_merge($cmd, array(PHP_BINARY,
         "-d", "opcache.enable_cli=1", "-d", "opcache.jit=function", "-d", "opcache.jit_buffer_size=64M",
         DAILY_WORKER, (string) (int) $row->app_id));
     if ($reload) $cmd[] = "--clear";
+    if ($c_only) $cmd[] = "--c-only";
     $env = getenv();
     $env['HPMON_READKEY'] = (string) $row->readkey;
     $proc = proc_open($cmd, array(1 => array("pipe", "w"), 2 => STDERR), $pipes, null, $env);
@@ -71,6 +72,7 @@ function run_daily_worker($row, $reload) {
 
 // One line for the log: days, time and how they were computed
 function daily_worker_summary($result) {
+    if (!empty($result['skipped'])) return "skipped, not C (".($result['c_note'] ?? "").")";
     $engine = ($result['engine'] ?? "") == "c" ? "C" : "PHP".(!empty($result['c_note']) ? " (".$result['c_note'].")" : "");
     return $result['days_processed']." days processed in ".$result['processing_time']."s, $engine";
 }
