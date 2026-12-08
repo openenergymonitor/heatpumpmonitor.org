@@ -269,7 +269,7 @@ global $path;
             currentSortDir: "desc",
             filterKey: "",
             showUnmatched: false,
-            midMeteringOnly: true
+            midMeteringOnly: false
         },
         computed: {
             registeredSorted() {

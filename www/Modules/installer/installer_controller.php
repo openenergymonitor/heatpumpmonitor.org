@@ -67,9 +67,11 @@ function installer_controller() {
 
             $image = $installer_model->fetch_installer_logo($url);
             if ($image === false) {
-                return array('success' => false, 'message' => 'Failed to load logo from URL');
+                return array('success' => false, 'message' => "Failed to load logo from URL\n\n" . $installer_model->get_fetch_log());
             }
-            file_put_contents("theme/img/installers/".$image['filename'], $image['data']);
+            if (@file_put_contents("theme/img/installers/".$image['filename'], $image['data']) === false) {
+                return array('success' => false, 'message' => 'Logo fetched but could not be saved: theme/img/installers/ is not writable by the web server');
+            }
 
             return array('success' => true, 'logo' => $image['filename']);
         }

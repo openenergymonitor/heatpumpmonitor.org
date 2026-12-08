@@ -5,6 +5,17 @@ class Installer
 {
     private $mysqli;
     private $default_color = "#cccccc"; // Default color for installers without a logo
+    private $fetch_log = array(); // What each logo fetch attempt returned, for error messages
+
+    /**
+     * What the last fetch_installer_logo() call tried, one line per request.
+     *
+     * @return string
+     */
+    public function get_fetch_log()
+    {
+        return implode("\n", $this->fetch_log);
+    }
 
     public function __construct($mysqli)
     {
@@ -32,9 +43,10 @@ class Installer
             // Add system count from system_meta
             $row->systems = 0; 
             $row->mid_systems = 0; // Initialize mid systems count
-            if (isset($installer_systems[$row->name])) {
-                $row->systems = $installer_systems[$row->name]['all'] ?? 0;
-                $row->mid_systems = $installer_systems[$row->name]['mid'] ?? 0;
+            $name = trim((string) $row->name);
+            if (isset($installer_systems[$name])) {
+                $row->systems = $installer_systems[$name]['all'] ?? 0;
+                $row->mid_systems = $installer_systems[$name]['mid'] ?? 0;
             }
 
             $installers[] = $row;
@@ -52,8 +64,11 @@ class Installer
         $result = $this->mysqli->query("SELECT installer_name,mid_metering FROM system_meta WHERE published = '1' AND share = '1'");
         $installer_systems = [];
         while ($row = $result->fetch_object()) {
-            if ($row->installer_name !== null) {
-                $installer_name = trim($row->installer_name);
+            // Skip systems with no installer: previously these were counted
+            // against whichever installer the row before them had
+            $installer_name = trim((string) $row->installer_name);
+            if ($installer_name === '') {
+                continue;
             }
             if (!isset($installer_systems[$installer_name])) {
                 $installer_systems[$installer_name] = array(
@@ -82,7 +97,10 @@ class Installer
         $installers = [];
 
         while ($row = $result->fetch_object()) {
-            $installer_name = trim($row->installer_name);
+            $installer_name = trim((string) $row->installer_name);
+            if ($installer_name === '') {
+                continue;
+            }
             if (!isset($installers[$installer_name])) {
 
 
@@ -100,10 +118,14 @@ class Installer
                     'url' => $row->installer_url ?? '',
                     'logo' => $row->installer_logo ?? '',
                     'color' => $color,
-                    'systems' => 0
+                    'systems' => 0,
+                    'mid_systems' => 0
                 ];
             }
             $installers[$installer_name]['systems']++;
+            if ($row->mid_metering == '1') {
+                $installers[$installer_name]['mid_systems']++;
+            }
         }
 
         // Registered installers, for suggesting likely matches
@@ -263,7 +285,40 @@ class Installer
         $update->close();
         $log->close();
 
+        // The renamed systems should show the registered installer's logo
+        $stmt = $this->mysqli->prepare("SELECT logo FROM installer WHERE id = ?");
+        $stmt->bind_param("i", $to_id);
+        $stmt->execute();
+        $stmt->bind_result($to_logo);
+        $stmt->fetch();
+        $stmt->close();
+        $this->sync_system_logos($to_name, $to_logo);
+
         return array('success' => true, 'updated' => count($systems), 'message' => count($systems) . " systems renamed to $to_name");
+    }
+
+    /**
+     * Copy an installer's logo to the systems that name it. The system list
+     * shows system_meta.installer_logo, not the installer table, so without
+     * this a new logo only appeared after load_installer_logos.php was run.
+     *
+     * @param string $name The installer name, as on the systems
+     * @param string $logo The logo filename
+     * @return int The number of systems updated
+     */
+    private function sync_system_logos($name, $logo)
+    {
+        $name = trim((string) $name);
+        $logo = (string) $logo;
+        if ($name === '' || $logo === '') {
+            return 0;
+        }
+        $stmt = $this->mysqli->prepare("UPDATE system_meta SET installer_logo = ? WHERE TRIM(installer_name) = ?");
+        $stmt->bind_param("ss", $logo, $name);
+        $stmt->execute();
+        $updated = $stmt->affected_rows;
+        $stmt->close();
+        return $updated;
     }
 
     /**
@@ -341,15 +396,19 @@ class Installer
         // Fetch the logo from URL if provided
         $image = $this->fetch_installer_logo($url);
         if ($image === false) {
-            return array('success' => false, 'message' => 'Failed to load logo from URL');
+            return array('success' => false, 'message' => "Failed to load logo from URL\n\n" . $this->get_fetch_log());
         }
-        file_put_contents("theme/img/installers/".$image['filename'], $image['data']);
+        if (@file_put_contents("theme/img/installers/".$image['filename'], $image['data']) === false) {
+            return array('success' => false, 'message' => 'Logo fetched but could not be saved: theme/img/installers/ is not writable by the web server');
+        }
         $logo = $image['filename'];
 
         $stmt = $this->mysqli->prepare("INSERT INTO installer (name, url, logo, color) VALUES (?, ?, ?, ?)");
         $stmt->bind_param("ssss", $name, $url, $logo, $color);
         $result = $stmt->execute();
         $stmt->close();
+
+        $this->sync_system_logos($name, $logo);
 
         return array('success' => true, 'message' => 'Installer added successfully');
     }
@@ -393,15 +452,19 @@ class Installer
         // Fetch the logo from URL if provided
         $image = $this->fetch_installer_logo($url);
         if ($image === false) {
-            return array('success' => false, 'message' => 'Failed to load logo from URL');
+            return array('success' => false, 'message' => "Failed to load logo from URL\n\n" . $this->get_fetch_log());
         }
-        file_put_contents("theme/img/installers/".$image['filename'], $image['data']);
+        if (@file_put_contents("theme/img/installers/".$image['filename'], $image['data']) === false) {
+            return array('success' => false, 'message' => 'Logo fetched but could not be saved: theme/img/installers/ is not writable by the web server');
+        }
         $logo = $image['filename'];
 
         $stmt = $this->mysqli->prepare("UPDATE installer SET name = ?, url = ?, logo = ?, color = ? WHERE id = ?");
         $stmt->bind_param("ssssi", $name, $url, $logo, $color, $id);
         $result = $stmt->execute();
         $stmt->close();
+
+        $this->sync_system_logos($name, $logo);
 
         return array('success' => true, 'message' => 'Installer updated successfully');
     }
@@ -468,6 +531,7 @@ class Installer
     }
 
     public function fetch_installer_logo($url) {
+        $this->fetch_log = array();
         $url = parse_url($url);
         if (isset($url['host'])) {
             $host = $url['host'];
@@ -485,6 +549,10 @@ class Installer
             if ($image_data === false) {
                 $url['host'] = str_replace("www.","",$url['host']);
                 $image_data = $this->getFaviconContent($url['host']);
+            }
+            if ($image_data === false) {
+                // Google has no favicon on record for this domain: ask the site itself
+                $image_data = $this->getSiteFaviconContent($host);
             }
 
             if ($image_data !== false) {
@@ -523,12 +591,184 @@ class Installer
         curl_setopt($ch, CURLOPT_MAXFILESIZE, 1048576); // 1MB max
         $image = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $this->fetch_log[] = 'Google favicon for ' . $url . ': ' . ($image === false ? curl_error($ch) : 'HTTP ' . $httpCode);
         curl_close($ch);
-        
+
         if ($httpCode == 200) { // Check if successful response
             return $image;
         } else {
             return false; // Or handle error as needed
         }
+    }
+
+    /**
+     * Fetch a favicon directly from the installer's own website, used when
+     * Google's favicon service has nothing for the domain.
+     * Tries /favicon.ico first, then the icon links declared in the homepage.
+     * Only returns data that is a JPEG, PNG or GIF image.
+     *
+     * @param string $host The website host, e.g. www.example.co.uk
+     * @return string|false The image data, or false if none was found
+     */
+    private function getSiteFaviconContent($host)
+    {
+        // Hosts only: letters, digits, dots and hyphens
+        if (!preg_match('/^[A-Za-z0-9.-]+$/', $host)) {
+            return false;
+        }
+
+        foreach (array('https', 'http') as $scheme) {
+            $base = $scheme . '://' . $host;
+
+            // 1. The conventional location
+            $response = $this->httpGet($base . '/favicon.ico');
+            if ($response !== false && $this->isAllowedImage($response['body'])) {
+                return $response['body'];
+            }
+
+            // 2. The icons declared in the homepage
+            $response = $this->httpGet($base . '/');
+            if ($response === false) {
+                continue; // try the next scheme
+            }
+            foreach ($this->findIconLinks($response['body'], $response['url']) as $icon_url) {
+                $icon = $this->httpGet($icon_url);
+                if ($icon !== false && $this->isAllowedImage($icon['body'])) {
+                    return $icon['body'];
+                }
+            }
+            // The site answered: no need to try plain http as well
+            return false;
+        }
+        return false;
+    }
+
+    /**
+     * Find the icon URLs declared by <link rel="...icon..."> in an HTML page,
+     * resolved against the page URL. Plain "icon" links come first, then
+     * apple-touch-icon and any other icon links.
+     *
+     * @param string $html The page HTML
+     * @param string $page_url The final URL the page was served from
+     * @return array Absolute http(s) URLs
+     */
+    private function findIconLinks($html, $page_url)
+    {
+        if (trim($html) === '') {
+            return array();
+        }
+        $doc = new DOMDocument();
+        $previous = libxml_use_internal_errors(true);
+        $doc->loadHTML($html);
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+
+        $preferred = array();
+        $others = array();
+        foreach ($doc->getElementsByTagName('link') as $link) {
+            $rel = strtolower(' ' . $link->getAttribute('rel') . ' ');
+            $href = trim($link->getAttribute('href'));
+            if ($href === '' || strpos($rel, 'icon') === false) {
+                continue;
+            }
+            $absolute = $this->resolveUrl($href, $page_url);
+            if ($absolute === false) {
+                continue;
+            }
+            if (preg_match('/\s(shortcut\s+)?icon\s/', $rel)) {
+                $preferred[] = $absolute;
+            } else {
+                $others[] = $absolute;
+            }
+        }
+        // At most a few attempts per site
+        return array_slice(array_values(array_unique(array_merge($preferred, $others))), 0, 4);
+    }
+
+    /**
+     * Resolve a link href against the URL of the page it appeared in.
+     *
+     * @param string $href The href attribute
+     * @param string $page_url The page URL
+     * @return string|false An absolute http(s) URL, or false
+     */
+    private function resolveUrl($href, $page_url)
+    {
+        $page = parse_url($page_url);
+        if (!isset($page['scheme']) || !isset($page['host'])) {
+            return false;
+        }
+        $origin = $page['scheme'] . '://' . $page['host'] . (isset($page['port']) ? ':' . $page['port'] : '');
+
+        if (preg_match('#^https?://#i', $href)) {
+            $url = $href;
+        } elseif (substr($href, 0, 2) === '//') {
+            $url = $page['scheme'] . ':' . $href;
+        } elseif (substr($href, 0, 1) === '/') {
+            $url = $origin . $href;
+        } elseif (preg_match('#^[a-z][a-z0-9+.-]*:#i', $href)) {
+            return false; // data:, javascript: and other schemes
+        } else {
+            $path = isset($page['path']) ? $page['path'] : '/';
+            $dir = substr($path, 0, strrpos($path, '/') + 1);
+            $url = $origin . $dir . $href;
+        }
+        return preg_match('#^https?://#i', $url) ? $url : false;
+    }
+
+    /**
+     * Whether the data is an image of a type fetch_installer_logo() accepts.
+     *
+     * @param string $data The data
+     * @return bool
+     */
+    private function isAllowedImage($data)
+    {
+        if (!is_string($data) || $data === '') {
+            return false;
+        }
+        $finfo = new finfo(FILEINFO_MIME_TYPE);
+        return in_array($finfo->buffer($data), array('image/jpeg', 'image/png', 'image/gif'), true);
+    }
+
+    /**
+     * GET a URL over http(s), following a few redirects, at most 1 MB.
+     *
+     * @param string $url The URL
+     * @return array|false ['body' => ..., 'url' => final URL] on HTTP 200, else false
+     */
+    private function httpGet($url)
+    {
+        $max_bytes = 1048576; // 1MB
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+        curl_setopt($ch, CURLOPT_MAXREDIRS, 3);
+        curl_setopt($ch, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+        curl_setopt($ch, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+        curl_setopt($ch, CURLOPT_MAXFILESIZE, $max_bytes);
+        // MAXFILESIZE only applies when the server sends a length: also stop streamed bodies
+        curl_setopt($ch, CURLOPT_NOPROGRESS, false);
+        curl_setopt($ch, CURLOPT_PROGRESSFUNCTION, function ($ch, $dl_total, $dl_now) use ($max_bytes) {
+            return ($dl_now > $max_bytes) ? 1 : 0;
+        });
+        // Say plainly what we are: a browser-like user agent from a server gets a Cloudflare challenge (403)
+        curl_setopt($ch, CURLOPT_USERAGENT, 'HeatpumpMonitor-favicon/1.0 (+https://heatpumpmonitor.org)');
+        $body = curl_exec($ch);
+        $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $final_url = curl_getinfo($ch, CURLINFO_EFFECTIVE_URL);
+        $error = curl_error($ch);
+        curl_close($ch);
+
+        if ($body === false || $http_code != 200) {
+            $this->fetch_log[] = $url . ': ' . ($body === false ? $error : 'HTTP ' . $http_code);
+            return false;
+        }
+        $finfo = new finfo(FILEINFO_MIME_TYPE);
+        $this->fetch_log[] = $url . ': HTTP 200, ' . $finfo->buffer($body) . ', ' . strlen($body) . ' bytes';
+        return array('body' => $body, 'url' => $final_url);
     }
 }
