@@ -1,34 +1,92 @@
 var immersion_kwh = 0;
 
 // Heat meter air errors in the window: minutes and the electricity used meanwhile.
+// source says how they were found: "meter" (heat meter no-flow code) or "auto" (detected from the feeds).
 // The markers on the chart are off until the user ticks Show on the alert.
-var air_error = { minutes: 0, elec_kwh: 0 };
+var air_error = { minutes: 0, elec_kwh: 0, source: "auto" };
 var show_air_error = false;
+
+// The thresholds at which the alert is shown, one per view
+var AIR_ERROR_MIN_PRC = 1;       // bar graph: % of the window's electricity used during air errors
+var AIR_ERROR_MIN_TIME = 120;    // power graph: seconds of air error in the window
+var AIR_ERROR_MIN_PERIOD = 60;   // power graph auto detection: shorter periods are ignored
+var AIR_ERROR_MAJOR_PRC = 2;     // below this % of the window's electricity it is a minor air error
 
 // Show or hide the compact air error alert under the chart.
 // heat_kwh and elec_kwh are the window totals: when given, the alert adds the COP
 // with the electricity used during air errors left out, since no heat was metered then.
-function air_error_update(show, minutes, error_elec_kwh, heat_kwh, elec_kwh) {
+// rule names the threshold the window was flagged against, shown next to the measured value:
+// { by: "prc", prc: <% of electricity> } in the bar graph, { by: "time", source } in the power graph.
+function air_error_update(show, minutes, error_elec_kwh, heat_kwh, elec_kwh, rule) {
     var alert_el = $("#air-error");
     if (!show) {
         alert_el.hide();
+        $("#air-error-info").hide();
         return;
     }
+    rule = rule || { by: "time", source: "auto" };
 
-    var detail = error_elec_kwh.toFixed(1) + " kWh elec";
-    var title = "Heat meter air issue detected for " + minutes.toFixed(0) + " minutes, using " + error_elec_kwh.toFixed(1) + " kWh electric with no heat metered.";
+    // The level: minor below AIR_ERROR_MAJOR_PRC % of the window's electricity.
+    // The power graph has no % of its own: it is worked out from the window totals when given.
+    var prc = rule.prc;
+    if (prc == null && elec_kwh != null && elec_kwh > 0) prc = error_elec_kwh / elec_kwh * 100;
+    var minor = prc != null && prc < AIR_ERROR_MAJOR_PRC;
+    $("#air-error-label").text(minor ? "Minor air error" : "Air error");
+
+    // The alert line keeps the figures; the info panel, opened from the alert, explains them
+    var detail, info = [];
+    var share = prc != null ? " That is <b>" + prc.toFixed(1) + "%</b> of the electricity in this window." : "";
+    info.push("The heat meter measured no heat for <b>" + format_air_error_minutes(minutes) + "</b> while the heat pump was running, using <b>" +
+        error_elec_kwh.toFixed(1) + " kWh</b> of electricity." + share +
+        " This usually means air in the system around the heat meter, so the heat output and COP here are understated.");
+
+    if (rule.by == "prc") {
+        detail = error_elec_kwh.toFixed(1) + " kWh elec \u00b7 <b>" + rule.prc.toFixed(1) + "%</b>" +
+            " <span class='hp-air-error-rule'>(flag \u2265" + AIR_ERROR_MIN_PRC + "%)</span>";
+        info.push("<b>When it is flagged:</b> when air errors use " + AIR_ERROR_MIN_PRC + "% or more of the window's electricity.");
+    } else {
+        detail = "<b>" + format_air_error_minutes(minutes) + "</b>" +
+            " <span class='hp-air-error-rule'>(flag &gt;" + (AIR_ERROR_MIN_TIME / 60) + " min)</span>" +
+            " \u00b7 " + error_elec_kwh.toFixed(1) + " kWh elec" +
+            (prc != null ? " \u00b7 <b>" + prc.toFixed(1) + "%</b>" : "");
+        var what = rule.source == "meter"
+            ? "a period the heat meter reports no flow (error code 1024)"
+            : "a period of at least " + AIR_ERROR_MIN_PERIOD + " s with electric above the starting power, no heat," +
+              " flow above 30\u00b0C and flow \u2212 return above 1.5 K";
+        info.push("<b>When it is flagged:</b> when air errors add up to more than " + (AIR_ERROR_MIN_TIME / 60) +
+            " minutes in this window. An air error is " + what + ".");
+    }
+
+    if (prc != null) {
+        info.push("<b>Level:</b> a minor air error below " + AIR_ERROR_MAJOR_PRC + "% of the window's electricity, an air error from " + AIR_ERROR_MAJOR_PRC + "%.");
+    }
 
     if (heat_kwh != null && elec_kwh != null && elec_kwh > error_elec_kwh) {
         var cop_excl = heat_kwh / (elec_kwh - error_elec_kwh);
         detail += " \u00b7 COP excl. <b>" + cop_excl.toFixed(2) + "</b>";
-        title += "\nCOP without that electricity: " + cop_excl.toFixed(2) + " (" + heat_kwh.toFixed(0) + " kWh heat / " + (elec_kwh - error_elec_kwh).toFixed(0) + " kWh electric)";
+        info.push("<b>COP without that electricity:</b> " + cop_excl.toFixed(2) + " (" + heat_kwh.toFixed(0) + " kWh heat / " +
+            (elec_kwh - error_elec_kwh).toFixed(0) + " kWh electric).");
     }
 
     $("#air-error-detail").html(detail);
-    alert_el.attr("title", title);
+    $("#air-error-info-text").html(info.map(function (p) { return "<p>" + p + "</p>"; }).join(""));
     $("#air-error-show")[0].checked = show_air_error;
     alert_el.css("display", "");
+    $("#air-error-info").toggle($("#air-error-info-toggle").attr("aria-expanded") == "true");
 }
+
+function format_air_error_minutes(minutes) {
+    if (minutes < 90) return minutes.toFixed(0) + " min";
+    return (minutes / 60).toFixed(1) + " h";
+}
+
+// The info button on the alert opens the explanation under the chart; it stays open across windows
+$("#air-error-info-toggle").click(function () {
+    var open = $(this).attr("aria-expanded") != "true";
+    $(this).attr("aria-expanded", open);
+    $(this).find("i").toggleClass("bi-question-circle", !open).toggleClass("bi-question-circle-fill", open);
+    $("#air-error-info").toggle(open);
+});
 
 $("#air-error-show").change(function () {
     show_air_error = this.checked;
@@ -45,10 +103,11 @@ function process_error_data() {
 
 
     var total_error_time = 0;
-    var min_error_time = 120;
+    var min_error_time = AIR_ERROR_MIN_TIME;
     var total_error_elec_kwh = 0;
 
     var power_to_kwh = 1.0 * view.interval / 3600000.0;
+    var error_source = feeds["heatpump_error"] != undefined ? "meter" : "auto";
 
     if (feeds["heatpump_error"] != undefined) {
         // Axioma heat meter error codes:
@@ -100,7 +159,7 @@ function process_error_data() {
                     error_kwh += kwh_inc;
                     total_error_elec_kwh += kwh_inc;
                 } else {
-                    if (error_state == 1 && error_time <= 60) {
+                    if (error_state == 1 && error_time <= AIR_ERROR_MIN_PERIOD) {
                         for (var y = error_start_index; y < z; y++) {
                             data["heatpump_error"][y][1] = 0;
                         }
@@ -128,9 +187,9 @@ function process_error_data() {
 
     // Shown by calculate_window_cops, once the window totals are known
     if (total_error_time > min_error_time) {
-        air_error = { minutes: total_error_time / 60, elec_kwh: total_error_elec_kwh };
+        air_error = { minutes: total_error_time / 60, elec_kwh: total_error_elec_kwh, source: error_source };
     } else {
-        air_error = { minutes: 0, elec_kwh: 0 };
+        air_error = { minutes: 0, elec_kwh: 0, source: error_source };
     }
 }
 
@@ -569,7 +628,8 @@ function calculate_window_cops() {
         $("#window-cop").html($(".cop_combined").html());
         $("#window-cop").attr("title", $(".cop_combined").attr("title"));
 
-        air_error_update(air_error.minutes > 0, air_error.minutes, air_error.elec_kwh, cop_stats.combined.heat_kwh, cop_stats.combined.elec_kwh);
+        air_error_update(air_error.minutes > 0, air_error.minutes, air_error.elec_kwh, cop_stats.combined.heat_kwh, cop_stats.combined.elec_kwh,
+            { by: "time", source: air_error.source });
         
     } else {
         air_error_update(false);

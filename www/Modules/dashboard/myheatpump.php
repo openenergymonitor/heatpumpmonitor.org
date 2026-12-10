@@ -173,15 +173,19 @@ if ($private_mode || $system_data->share==0) {
         <span id="window-carnot-cop" class="app-caption-note"></span>
         <span id="emitter-spec-volume" class="app-caption-note" style="display:none"></span>
         <span id="air-error" class="hp-air-error" style="display:none">
-          <span class="hp-air-error-label"><i class="bi bi-exclamation-triangle-fill"></i> AIR ERROR</span>
+          <span class="hp-air-error-label"><i class="bi bi-info-circle-fill"></i> <span id="air-error-label">Air error</span></span>
           <span id="air-error-detail"></span>
           <label class="hp-air-error-toggle" title="Mark air error periods on the chart"><input id="air-error-show" type="checkbox"> Show</label>
-          <a href="https://docs.openenergymonitor.org/heatpumps/removing_air.html" target="_blank" rel="noopener" title="Removing air from heating systems"><i class="bi bi-question-circle"></i></a>
+          <button id="air-error-info-toggle" type="button" class="hp-air-error-info-toggle" aria-expanded="false" aria-controls="air-error-info" title="About this air error"><i class="bi bi-question-circle"></i></button>
         </span>
         <div class="app-segmented hp-panel-toggles">
           <button id="advanced-toggle" class="btn" style="display:none" aria-expanded="false" aria-controls="advanced-block" title="Min, max and mean of each feed"><i class="bi bi-table"></i> <span>Stats</span></button>
           <button id="options-toggle" class="btn" style="display:none" aria-expanded="false" aria-controls="options-block" title="Chart options and tools"><i class="bi bi-sliders"></i> <span>Options</span></button>
         </div>
+      </div>
+      <div id="air-error-info" class="hp-air-error-info" style="display:none">
+        <div id="air-error-info-text"></div>
+        <a href="https://docs.openenergymonitor.org/heatpumps/removing_air.html" target="_blank" rel="noopener"><i class="bi bi-book"></i> Removing air from heating systems</a>
       </div>
     </div>
 

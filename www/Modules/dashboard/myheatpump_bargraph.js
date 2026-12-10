@@ -331,11 +331,12 @@ function bargraph_draw() {
             prc_error_air_kwh = (total_error_air_elec_kwh / elec_kwh_in_window) * 100;
         }
 
-        if (prc_error_air_kwh >= 1) {
+        if (prc_error_air_kwh >= AIR_ERROR_MIN_PRC) {
             // Air errors are in the combined electric: the COP without them only holds there
             let combined = bargraph_mode == "combined";
             air_error_update(true, total_error_air / 60, total_error_air_elec_kwh,
-                combined ? heat_kwh_in_window : null, combined ? elec_kwh_in_window : null);
+                combined ? heat_kwh_in_window : null, combined ? elec_kwh_in_window : null,
+                { by: "prc", prc: prc_error_air_kwh });
 
             if (show_air_error) {
                 bargraph_series.push({

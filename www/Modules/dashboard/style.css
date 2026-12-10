@@ -155,16 +155,27 @@
   align-items: center;
   gap: 8px;
   padding: 2px 8px;
-  border: 1px solid var(--bs-danger-border-subtle);
+  border: 1px solid var(--bs-info-border-subtle);
   border-radius: 4px;
-  background: var(--bs-danger-bg-subtle);
-  color: var(--bs-danger-text-emphasis);
+  background: var(--bs-info-bg-subtle);
+  color: var(--bs-info-text-emphasis);
   font-size: 12px;
-  cursor: help;
 }
-.hp-air-error-label { font-weight: bold; letter-spacing: 0.03em; }
+.hp-air-error-label { font-weight: bold; }
+.hp-air-error-rule { opacity: 0.7; }
 .hp-air-error-toggle { display: inline-flex; align-items: center; gap: 3px; margin: 0; cursor: pointer; }
-.hp-air-error a { color: inherit; }
+.hp-air-error-info-toggle { padding: 0; border: 0; background: none; color: inherit; line-height: 1; }
+.hp-air-error-info {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--bs-info-border-subtle);
+  border-radius: 4px;
+  background: var(--bs-info-bg-subtle);
+  color: var(--bs-info-text-emphasis);
+  font-size: 13px;
+}
+.hp-air-error-info p { margin: 0 0 6px; }
+.hp-air-error-info a { color: inherit; font-weight: bold; }
 
 /* -- System card: the system form below the totals ------------------------- */
 
