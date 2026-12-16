@@ -171,7 +171,8 @@ function system_controller() {
 
         // Read key access option
         if (isset($_GET['readkey']) && !$session['userid']) {
-            $session['userid'] = $user->get_userid_from_apikey_read($_GET['readkey']);   
+            // false for an unknown key: cast to 0, not logged in
+            $session['userid'] = (int) $user->get_userid_from_apikey_read($_GET['readkey']);
         }
 
         // check userid has access to system

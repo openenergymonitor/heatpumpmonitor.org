@@ -244,14 +244,16 @@ class SystemStats
             $system_id = (int) $system_id;
             $where_parts[] = "sm.id=$system_id";
         }
-        else if ($mode == "public") {
-            $where_parts[] = "sm.published=1 AND sm.share=1";
-        }
-        else if ($mode == "user" && $session_userid!==false) {
+        else if ($mode == "user") {
             $session_userid = (int) $session_userid;
+            if ($session_userid < 1) return array();
             $account_ids = $this->get_user_accounts($session_userid);
             $account_ids_list = implode(",", $account_ids);
             $where_parts[] = "sm.userid IN ($account_ids_list)";
+        }
+        else if ($mode != "admin") {
+            // Anything but admin mode (checked by the caller) is public only
+            $where_parts[] = "sm.published=1 AND sm.share=1";
         }
         
         $where = '';
