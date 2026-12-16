@@ -222,6 +222,12 @@ switch ($route->format) {
     case "json":
         header('Content-Type: application/json');
         header('Vary: Accept-Encoding');
+        // Public data that other sites may read from the browser, e.g heatlossjs.
+        // '*' does not allow credentials, so a visitor's login can't be used.
+        $cors_routes = array("system/list/public", "system/stats/last365", "measurement/list", "measurement/system");
+        if ($settings['public_mode_enabled'] && in_array(rtrim($route->controller."/".$route->action."/".$route->subaction, "/"), $cors_routes, true)) {
+            header('Access-Control-Allow-Origin: *');
+        }
         $json = json_encode($output);
         // Gzip JSON for clients that accept it: Apache's default mod_deflate
         // config leaves application/json uncompressed, and the large responses

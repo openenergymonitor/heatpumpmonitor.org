@@ -462,6 +462,16 @@ class System
                 if (!filter_var($original_text, FILTER_VALIDATE_URL)) {
                     return array("success"=>false, "message"=>"Invalid URL format");
                 }
+                if (!preg_match('/^https?:\/\//i', $original_text)) {
+                    return array("success"=>false, "message"=>"URL must start with http:// or https://");
+                }
+                // FILTER_VALIDATE_URL allows quotes, which could break out of an
+                // HTML attribute or script. Encoded, the link still works.
+                $original_text = str_replace(
+                    array("'", '"', '<', '>', '`'),
+                    array('%27', '%22', '%3C', '%3E', '%60'),
+                    $original_text
+                );
             } 
             // Standard regex filtering
             else {
