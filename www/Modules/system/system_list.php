@@ -591,6 +591,19 @@ defined('EMONCMS_EXEC') or die('Restricted access');
     // public, admin, user
     var mode = "<?php echo $mode; ?>";
 
+    // column_format() output is rendered with v-html: escape user editable fields
+    function escape_html(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, function(m) {
+            return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m];
+        });
+    }
+
+    // Wrap html in a link if url is http(s), otherwise return the html unlinked
+    function safe_link(url, html, css_class) {
+        if (!/^https?:\/\//i.test(url == null ? '' : url)) return html;
+        return "<a" + (css_class ? " class='" + css_class + "'" : "") + " href='" + escape_html(url) + "'>" + html + "</a>";
+    }
+
     var default_settings = {
         mode: 'topofthescops',
         period: 'last365',
@@ -1799,7 +1812,7 @@ defined('EMONCMS_EXEC') or die('Restricted access');
                             color = "#ff0000";
                         }
 
-                        flag = "<i class='fas fa-exclamation-circle' style='color: "+color+"; margin-left:10px; cursor:pointer' title='"+system['data_flag_note']+"'></i>";
+                        flag = "<i class='fas fa-exclamation-circle' style='color: "+color+"; margin-left:10px; cursor:pointer' title='"+escape_html(system['data_flag_note'])+"'></i>";
                     }
                     return flag;
                 }
@@ -1808,7 +1821,7 @@ defined('EMONCMS_EXEC') or die('Restricted access');
                     if (val!=null && val!='') {
                         var installer_logo = '';
                         if (system['installer_logo']) {
-                            installer_logo = "<a href='"+system['installer_url']+"'><img class='logo' src='"+path+"theme/img/installers/"+val+"'/></a>";
+                            installer_logo = safe_link(system['installer_url'], "<img class='logo' src='"+path+"theme/img/installers/"+escape_html(val)+"'/>");
                         }
                         return installer_logo;
                     } else {
@@ -1817,7 +1830,7 @@ defined('EMONCMS_EXEC') or die('Restricted access');
                 }                   
                 if (key=='installer_name') {
                     if (val!=null && val!='') {
-                        return "<a class='installer_link' href='"+system['installer_url']+"'>"+val+"</a>";
+                        return safe_link(system['installer_url'], escape_html(val), 'installer_link');
                     } else {
                         return '';
                     }
@@ -1849,10 +1862,10 @@ defined('EMONCMS_EXEC') or die('Restricted access');
                 if (key=='learnmore') {
                     var learnmore = "";
                     if (system['youtube']!=null && system['youtube']!="" && system['youtube']!='0') {
-                        learnmore += "<a href='"+system['youtube']+"'><img class='betateachlogo' src='"+path+"theme/img/youtube.png' title='Learn more about this system on YouTube'/></a>";
+                        learnmore += safe_link(system['youtube'], "<img class='betateachlogo' src='"+path+"theme/img/youtube.png' title='Learn more about this system on YouTube'/>");
                     }
                     if (system['betateach']!=null && system['betateach']!="" && system['betateach']!='0') {
-                        learnmore += "<a href='"+system['betateach']+"'><img class='betateachlogo' src='"+path+"theme/img/beta-teach.jpg' title='Learn more on the BetaTalk Podcast'/></a>";
+                        learnmore += safe_link(system['betateach'], "<img class='betateachlogo' src='"+path+"theme/img/beta-teach.jpg' title='Learn more on the BetaTalk Podcast'/>");
                     }
 
                     return learnmore;

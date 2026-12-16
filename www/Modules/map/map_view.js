@@ -210,20 +210,34 @@
         };
     }
 
+    // System fields are user editable: escape them before they go into HTML
+    function escapeHTML(value) {
+        return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    // Escaped http(s) url for an href, or '' if it isn't one. Only for href:
+    // inside an onclick the browser undoes the escaping before running the script.
+    function safeHref(url) {
+        return /^https?:\/\//i.test(url ?? '') ? escapeHTML(url) : '';
+    }
+
     // (5) Use Template Literals for HTML
     function getMapTooltipHTML(system) {
 
+        const installer_href = safeHref(system.installer_url);
+
         let logo_img = "";
-        if (system.installer_logo!== null && system.installer_logo !== '') {
-            logo_img = `<a href="${system.installer_url}"><img class="logo" src="${path}theme/img/installers/${system.installer_logo}" alt=""/></a>`;
+        if (system.installer_logo) {
+            logo_img = `<img class="logo" src="${path}theme/img/installers/${escapeHTML(system.installer_logo)}" alt=""/>`;
+            if (installer_href) logo_img = `<a href="${installer_href}">${logo_img}</a>`;
         }
 
         return `
-            <div class="overlay-title">${system.location}</div>
-            <div class="overlay-line">${system.hp_output}kW, ${system.hp_manufacturer} ${system.hp_model} (SPF: ${system.combined_cop != null ? system.combined_cop.toFixed(1) : 'N/A'})</div>
-            <div class="overlay-line">${system.installer_name ? `${logo_img} ${system.installer_name}` : ''}</div>
-            <button class="btn btn-outline-primary btn-sm" onclick="window.location.href='${path}system/view?id=${system.id}'">View System</button>
-            <button class="btn btn-outline-primary btn-sm" onclick="window.location.href='${system.installer_url}'">View Installer</button>
+            <div class="overlay-title">${escapeHTML(system.location)}</div>
+            <div class="overlay-line">${escapeHTML(system.hp_output)}kW, ${escapeHTML(system.hp_manufacturer)} ${escapeHTML(system.hp_model)} (SPF: ${system.combined_cop != null ? system.combined_cop.toFixed(1) : 'N/A'})</div>
+            <div class="overlay-line">${system.installer_name ? `${logo_img} ${escapeHTML(system.installer_name)}` : ''}</div>
+            <a class="btn btn-outline-primary btn-sm" href="${path}system/view?id=${Number(system.id)}">View System</a>
+            ${installer_href ? `<a class="btn btn-outline-primary btn-sm" href="${installer_href}">View Installer</a>` : ''}
             <div class="location-note">Note: Locations are not precise</div>
 
             `;
