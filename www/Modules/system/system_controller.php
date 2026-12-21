@@ -241,6 +241,14 @@ function system_controller() {
 
     // system/estimates?id=: design-stage estimates for this system's last 365 days,
     // with the same comparison across the fleet
+    // Public comparison group for the system page chart, see SystemStats::peer_group
+    if ($route->action=="peers") {
+        $route->format = "json";
+        $result = $system_stats->peer_group(get("period", false, "last365"));
+        if ($result === false) return array("success"=>false, "message"=>"Invalid period");
+        return $result;
+    }
+
     if ($route->action=="estimates") {
         $route->format = "json";
         $system_id = (int) get("id", true);

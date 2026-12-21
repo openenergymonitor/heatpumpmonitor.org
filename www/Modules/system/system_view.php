@@ -14,6 +14,8 @@ global $settings, $session, $path;
 <script src="<?php echo $path; ?>Modules/system/photo_utils.js?v=1"></script>
 <script src="<?php echo $path; ?>Modules/system/photo_lightbox.js?v=5"></script>
 <script src="<?php echo $path; ?>Modules/system/photo_upload.js?v=1"></script>
+<script src="<?php echo $path; ?>theme/vendor/chart.js-4.4.1/chart.umd.js" integrity="sha384-dug+JxfBvklEQdJ4AYuBBAIScUz0bVN73xpy273gcAwHjb3qI0fXmuYNaNfdyYJG"></script>
+<script src="<?php echo $path; ?>Modules/system/system_peer_chart.js?v=4"></script>
 
 <!-- Icons from Modules/dashboard/svg_icons.svg -->
 <svg aria-hidden="true" style="position:absolute; width:0; height:0; overflow:hidden" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
@@ -245,6 +247,76 @@ global $settings, $session, $path;
                 <p v-else class="mb-0">
                     This system has {{ system.projected_spf_days }} days of data. A projection of its annual SPF will appear once there's enough heating season data to make one within about ±10%, usually after 1–2 weeks of heating between November and March. Summer data is mostly hot water, so it says little about space heating performance.
                 </p>
+            </div>
+        </div>
+
+        <!-- Comparison with other systems: see system_peer_chart.js and SystemStats::peer_group -->
+        <div class="card mt-3" v-if="show_peers">
+            <h5 class="card-header" style="cursor:pointer" @click="toggle_peers">Compared with other systems <i :class="'bi bi-' + (peers_expanded ? 'dash' : 'plus') + '-lg float-end'"></i></h5>
+            <div class="card-body" v-if="peers_expanded">
+                <p class="mb-2">
+                    {{ cop_label }} against heat-weighted flow minus outside temperature, {{ peer_period_label }}, for public MID-metered air source systems
+                    (H4 boundary, no cooling<span v-if="peer_group">, at least {{ peer_group.min_days }} days of data</span>).
+                </p>
+                <div class="d-flex align-items-center flex-wrap gap-2 mb-2">
+                    <span style="font-size:14px; color:#666">Line fitted to:</span>
+                    <div class="btn-group btn-group-sm">
+                        <button v-for="(m, key) in peer_models" type="button" class="btn" :class="peer_model_shown==key ? 'btn-primary' : 'btn-outline-secondary'"
+                            :disabled="key!='dT' && !peer_annual" @click="peer_model=key">{{ m.label }}</button>
+                    </div>
+                </div>
+                <p v-if="!peer_annual" style="font-size:14px; color:#666">Annual heat and defrost share need a full year: choose 365 days or All in the Performance card above.</p>
+
+                <div v-if="peers_loading" class="text-center my-4">
+                    <div class="spinner-border text-primary" role="status"><span class="visually-hidden">Loading...</span></div>
+                </div>
+                <p v-else-if="peer_error" class="text-danger">{{ peer_error }}</p>
+                <div v-show="!peers_loading && peer_result" class="d-flex flex-wrap gap-3 mb-1" style="font-size:13px; color:#444">
+                    <span><span style="display:inline-block; width:11px; height:11px; border-radius:50%; background:#e41a1c; vertical-align:-1px"></span> This system</span>
+                    <span><span style="display:inline-block; width:18px; height:0; border-top:2px dashed #e41a1c; vertical-align:3px"></span> Gap to the line</span>
+                    <span><span style="display:inline-block; width:18px; height:2px; background:#1f77b4; vertical-align:3px"></span> Line of best fit</span>
+                    <span><span style="display:inline-block; width:18px; height:10px; background:rgba(31,119,180,0.12); border:1px dashed rgba(31,119,180,0.5); vertical-align:-1px"></span> 90% of systems expected inside</span>
+                    <span v-if="peer_carnot">Other systems by % Carnot: {{ peer_carnot.min | toFixed(0) }}%
+                        <span style="display:inline-block; width:90px; height:9px; vertical-align:0; background:linear-gradient(to right,#440154,#482878,#3e4989,#31688e,#26828e,#1f9e89,#35b779,#6ece58,#b5de2b,#fde725)"></span>
+                        {{ peer_carnot.max | toFixed(0) }}%</span>
+                </div>
+                <div v-show="!peers_loading && peer_result" style="position:relative; height:420px">
+                    <canvas id="peer_chart"></canvas>
+                </div>
+
+                <template v-if="!peers_loading && peer_result">
+                    <p class="mt-3 mb-2" v-if="peer_result.self">
+                        This system's {{ cop_label }} of <b>{{ peer_result.self.features.cop | toFixed(2) }}</b> is
+                        <b>{{ Math.abs(peer_result.self.gap) | toFixed(2) }} ({{ Math.abs(peer_result.self.gap_prc) | toFixed(0) }}%) {{ peer_result.self.gap >= 0 ? 'above' : 'below' }}</b> the line.
+                    </p>
+                    <p class="mt-3 mb-2" v-else>This fit needs figures this system doesn't have for the {{ peer_period_label }}, so only the other systems are shown.</p>
+                    <p class="mb-2" style="font-size:14px; color:#666" v-if="peer_self_excluded.length">
+                        This system isn't one of the fitted systems ({{ peer_self_excluded.join('; ') }}), so it's shown against them for reference only.
+                    </p>
+                    <p class="mb-2" style="font-size:14px; color:#666" v-if="peer_result.fit.terms.length>1">
+                        With annual heat<span v-if="peer_result.fit.terms.indexOf('defrost')!=-1"> and defrost</span> in the fit, each point is moved up or down to where it would sit at the group's typical values (this system's measured {{ cop_label }} is the small red ring), so the gap to the line allows for all of them.
+                    </p>
+
+                    <table class="table table-sm mb-2" style="text-align:center; font-size:14px">
+                        <tr>
+                            <th style="text-align:left">Line fitted to</th>
+                            <th title="Share of the spread between systems explained by the fit">R²</th>
+                            <th>90% of systems within</th>
+                            <th>This system</th>
+                        </tr>
+                        <tr v-for="(r, key) in peer_results" :style="key==peer_model_shown ? 'font-weight:bold' : ''">
+                            <td style="text-align:left">{{ peer_model_names[key] }} <span style="color:#666; font-weight:normal">({{ r.fit.n }} systems)</span></td>
+                            <td>{{ r.fit.r2 | toFixed(2) }}</td>
+                            <td>±{{ r.fit.within90 | toFixed(2) }}</td>
+                            <td><span v-if="r.self">{{ r.self.gap >= 0 ? '+' : '−' }}{{ Math.abs(r.self.gap) | toFixed(2) }}</span><span v-else>–</span></td>
+                        </tr>
+                    </table>
+                    <p class="mb-0" style="font-size:14px; color:#666">
+                        There are lots of reasons a system can sit above or below the line, and not all of them are clear yet.
+                        <span v-if="peer_annual">Systems with a bigger annual heat demand tend to do a bit better, and those that defrost more a bit worse.</span>
+                        Click on any point to see that system.
+                    </p>
+                </template>
             </div>
         </div>
 
@@ -921,6 +993,19 @@ global $settings, $session, $path;
             saving: false,
 
             chart_yaxis: 'combined_cop',
+
+            // Compared with other systems
+            peers_expanded: true,
+            peers_loading: false,
+            peer_error: '',
+            peer_data: {},
+            peer_model: 'dT',
+            peer_models: PEER_MODELS,
+            peer_model_names: {
+                dT: 'Flow − outside',
+                dT_heat: 'Flow − outside + annual heat',
+                dT_heat_defrost: 'Flow − outside + annual heat + defrost'
+            },
             system_stats_monthly_by_group: system_stats_monthly_by_group,
             disable_loadstats: false,
 
@@ -1023,6 +1108,69 @@ global $settings, $session, $path;
                 return this.mode == 'view' && this.stats_period == 'last365' && this.mcs031
                     && this.current_stats && this.cop_label == 'SPF';
             },
+            // Compared with other systems: air source only, as the fits are
+            show_peers() {
+                return this.mode == 'view' && this.system.id && this.system.hp_type == 'Air Source';
+            },
+            // Annual heat and defrost share only mean something over a year
+            peer_annual() {
+                return this.stats_period == 'last365' || this.stats_period == 'all';
+            },
+            peer_model_shown() {
+                return this.peer_annual ? this.peer_model : 'dT';
+            },
+            peer_period_label() {
+                if (this.stats_period == 'all') return 'all data';
+                for (var i = 0; i < this.stats_periods.length; i++) {
+                    if (this.stats_periods[i].key == this.stats_period) return 'last ' + this.stats_periods[i].label;
+                }
+                return '';
+            },
+            peer_group() {
+                return this.peer_data[this.stats_period] || null;
+            },
+            peer_self_features() {
+                let s = this.current_stats;
+                if (!s || !(s.combined_cop > 0) || !(s.weighted_flowT_minus_outsideT > 0)) return null;
+                let f = peer_features(s.combined_cop, s.weighted_flowT_minus_outsideT, s.combined_heat_kwh,
+                    s.combined_cooling_kwh, s.combined_data_length / 86400);
+                // With cooling, combined cooling kWh isn't only defrost
+                if (s.cooling_heat_kwh > 1) f.defrost = null;
+                f.id = this.system.id;
+                return f;
+            },
+            // Why this system isn't in the fitted group, if it isn't
+            peer_self_excluded() {
+                let group = this.peer_group;
+                if (!group) return [];
+                let reasons = [];
+                let sys = this.system, s = this.current_stats;
+                if (sys.share === 0 || sys.share === false || sys.published === 0 || sys.published === false) reasons.push('not public');
+                if (!sys.mid_metering) reasons.push('not MID metered');
+                if (sys.metering_boundary_code != 4) reasons.push(sys.metering_boundary_code ? 'H' + sys.metering_boundary_code + ' metering boundary' : 'no metering boundary set');
+                if (sys.data_flag) reasons.push('data issue flag');
+                if (s && s.cooling_heat_kwh > 1) reasons.push('includes cooling');
+                if (s && s.combined_data_length / 86400 < group.min_days) reasons.push('fewer than ' + group.min_days + ' days of data');
+                if (!reasons.length && !group.rows.some(r => r.id == sys.id)) reasons.push('missing figures for this period');
+                return reasons;
+            },
+            peer_results() {
+                let group = this.peer_group;
+                if (!group) return {};
+                let keys = this.peer_annual ? Object.keys(PEER_MODELS) : ['dT'];
+                let results = {};
+                keys.forEach(key => {
+                    let r = peer_analyse(group.rows, this.system.id, this.peer_self_features, key);
+                    if (r) results[key] = r;
+                });
+                return results;
+            },
+            peer_carnot() {
+                return this.peer_result ? peer_carnot_range(this.peer_result.rows) : null;
+            },
+            peer_result() {
+                return this.peer_results[this.peer_model_shown] || null;
+            },
             // Show SPF rather than COP when viewing a period long enough to span a full season
             cop_label() {
                 if (this.stats_period != 'all' && this.stats_period != 'last365') return 'COP';
@@ -1108,7 +1256,54 @@ global $settings, $session, $path;
                 return value.toFixed(decimals);
             }
         },
+        watch: {
+            // Redraw the comparison chart when the period, fit or this system's stats change
+            peer_result: function() {
+                if (this.peers_expanded) this.draw_peers();
+            },
+            stats_period: function() {
+                if (this.peers_expanded) this.load_peers();
+            }
+        },
         methods: {
+            toggle_peers: function() {
+                this.peers_expanded = !this.peers_expanded;
+                if (this.peers_expanded) this.load_peers();
+            },
+            // Comparison group for the current period, fetched once per period
+            load_peers: function() {
+                let period = this.stats_period;
+                if (this.peer_data[period]) { this.draw_peers(); return; }
+                this.peers_loading = true;
+                this.peer_error = '';
+                axios.get(path + 'system/peers.json', { params: { period: period } })
+                    .then((response) => {
+                        let d = response.data;
+                        if (!d || !d.systems) throw new Error(d && d.message ? d.message : 'No data');
+                        let rows = d.systems.map(r => {
+                            let f = peer_features(r[1], r[2], r[3], r[4], r[5]);
+                            f.id = r[0];
+                            f.name = r[6];
+                            f.prc_carnot = r[7];
+                            return Object.freeze(f);
+                        });
+                        this.$set(this.peer_data, period, Object.freeze({ min_days: d.min_days, rows: rows }));
+                        this.peers_loading = false;
+                        this.draw_peers();
+                    })
+                    .catch((error) => {
+                        console.log(error);
+                        this.peer_error = 'Could not load the other systems.';
+                        this.peers_loading = false;
+                    });
+            },
+            draw_peers: function() {
+                this.$nextTick(() => {
+                    let canvas = document.getElementById('peer_chart');
+                    if (!canvas || !this.peers_expanded) return;
+                    draw_peer_chart(canvas, this.peer_result, { self_id: this.system.id, cop_label: this.cop_label, path: path });
+                });
+            },
             select_period: function(period) {
                 this.stats_period = period;
                 if (period == 'all' || this.period_stats[period] != undefined) return;
@@ -1734,6 +1929,7 @@ global $settings, $session, $path;
 
     let first_loadstats = true;
     load_monthly_and_all_stats();
+    if (app.show_peers) app.load_peers();
 
     function load_monthly_and_all_stats() {
         // Invalidate period stats cache, refetch current period if not 'all'

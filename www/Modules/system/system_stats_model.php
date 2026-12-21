@@ -854,4 +854,74 @@ class SystemStats
 
         return $systems;
     }
+
+    // Comparison group for the system page's "Compared with other systems"
+    // chart: public, published, MID-metered, boundary H4 air source systems
+    // with no cooling and no data flag, as on the system list chart. Returns
+    // only the fields the chart needs. Cached in redis until 7am, shortly
+    // after the nightly stats update.
+    const PEER_MIN_DAYS = array('last7' => 5, 'last30' => 24, 'last90' => 72, 'last365' => 330, 'all' => 330);
+
+    public function peer_group($period)
+    {
+        if (!isset(self::PEER_MIN_DAYS[$period])) return false;
+        $min_days = self::PEER_MIN_DAYS[$period];
+
+        $cache_key = "hpmon:peer_group:v2:$period";
+        if ($this->redis) {
+            $cached = $this->redis->get($cache_key);
+            if ($cached) {
+                $decoded = json_decode($cached, true);
+                if ($decoded !== null) return $decoded;
+            }
+        }
+
+        $systems = $this->combined_meta_stats_query(array(
+            'meta_filters' => array(
+                'mid_metering' => 1,
+                'metering_boundary_code' => 4,
+                'hp_type' => 'Air Source',
+                'data_flag' => 0
+            ),
+            'meta_fields' => array('location', 'hp_model', 'hp_output'),
+            'stats_fields' => array(
+                'combined_cop', 'combined_data_length', 'combined_heat_kwh', 'combined_elec_kwh',
+                'combined_cooling_kwh', 'immersion_kwh', 'cooling_heat_kwh', 'weighted_flowT_minus_outsideT',
+                'weighted_prc_carnot'
+            ),
+            'stats_table' => "system_stats_{$period}_v2"
+        ));
+
+        // One row per system: [id, cop, flowT - outsideT, heat kWh, defrost kWh, days, label, % Carnot]
+        $rows = array();
+        foreach ($systems as $s) {
+            if (!($s->combined_cop > 0) || !($s->combined_heat_kwh > 0)) continue;
+            if ($s->weighted_flowT_minus_outsideT === null || !($s->weighted_flowT_minus_outsideT > 0)) continue;
+            if ($s->cooling_heat_kwh > 1) continue;
+            $days = $s->combined_data_length / 86400;
+            if ($days < $min_days) continue;
+            $rows[] = array(
+                (int) $s->id,
+                round((float) $s->combined_cop, 3),
+                round((float) $s->weighted_flowT_minus_outsideT, 2),
+                round((float) $s->combined_heat_kwh, 1),
+                round((float) $s->combined_cooling_kwh, 1),
+                round($days, 1),
+                $s->hp_output . " kW " . $s->hp_model . ", " . $s->location,
+                $s->weighted_prc_carnot > 0 ? round((float) $s->weighted_prc_carnot, 1) : null
+            );
+        }
+
+        $result = array('period' => $period, 'min_days' => $min_days, 'updated' => time(), 'systems' => $rows);
+
+        if ($this->redis && count($rows)) {
+            $timezone = new DateTimeZone('Europe/London');
+            $now = new DateTime('now', $timezone);
+            $expires = new DateTime('today 07:00', $timezone);
+            if ($expires <= $now) $expires->modify('+1 day');
+            $this->redis->setex($cache_key, $expires->getTimestamp() - $now->getTimestamp(), json_encode($result));
+        }
+
+        return $result;
+    }
 }

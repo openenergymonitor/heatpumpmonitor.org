@@ -119,6 +119,7 @@ puts hot water heat into the space heating fit, for example.
 | Measurement | Method | Readiness |
 |---|---|---|
 | Peer level | Field COP vs same-size systems in the same conditions, adjusted for flowT | Not yet (see Wording) |
+| Gap from the fleet line | "Compared with other systems" card: SPF against weighted ΔT for public MID H4 air source systems (no cooling, no data flag), fitted on ΔT, + ln annual heat, + defrost share, with this system's gap, percentile and 90% range. Follows the Performance card's period; heat and defrost only for 365 days and All. `system/peers` endpoint, `system_peer_chart.js` | Built Dec 2026, public; wording hedged per Wording |
 | Level vs datasheet, min-speed penalty, speed map | Machine replay | Not yet (Arotherm+ only, cause of the gap unknown) |
 
 ### Left out for now
