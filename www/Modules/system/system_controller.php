@@ -244,7 +244,9 @@ function system_controller() {
     // Public comparison group for the system page chart, see SystemStats::peer_group
     if ($route->action=="peers") {
         $route->format = "json";
-        $result = $system_stats->peer_group(get("period", false, "last365"));
+        // Plain string only: get() fails on array parameters such as period[]=
+        $period = isset($_GET['period']) && is_string($_GET['period']) ? $_GET['period'] : "last365";
+        $result = $system_stats->peer_group($period);
         if ($result === false) return array("success"=>false, "message"=>"Invalid period");
         return $result;
     }
