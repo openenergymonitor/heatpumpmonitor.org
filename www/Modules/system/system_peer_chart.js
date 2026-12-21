@@ -217,8 +217,8 @@ var peer_gap_label_plugin = {
         ctx.textBaseline = 'middle';
         ctx.font = 'bold 13px sans-serif';
         var w = Math.max(ctx.measureText(opt.text).width, opt.subtext ? ctx.measureText(opt.subtext).width : 0);
-        var x = a.x + 22, align = 'left';
-        if (x + w > chart.chartArea.right) { align = 'right'; x = a.x - 22; }
+        var x = a.x + 14, align = 'left';
+        if (x + w > chart.chartArea.right) { align = 'right'; x = a.x - 14; }
         ctx.textAlign = align;
         var y = a.y;
         // White halo so the labels stay readable over the points
@@ -262,7 +262,10 @@ function draw_peer_chart(canvas, result, opts) {
 
     var xs = result.rows.map(function (f) { return f.dT; });
     if (self) xs.push(self.features.dT);
-    var min_x = Math.min.apply(null, xs), max_x = Math.max.apply(null, xs);
+    // Axis rounded out to whole 5 K steps, with the line and band drawn edge to edge
+    var min_x = Math.floor(Math.min.apply(null, xs) / 5) * 5;
+    var max_x = Math.ceil(Math.max.apply(null, xs) / 5) * 5;
+    if (max_x == min_x) max_x += 5;
 
     var line = [], upper = [], lower = [];
     for (var i = 0; i <= 40; i++) {
@@ -308,13 +311,13 @@ function draw_peer_chart(canvas, result, opts) {
             type: 'scatter', label: 'self_ring',
             data: [{ x: self.features.dT, y: sy }],
             backgroundColor: 'rgba(0,0,0,0)', borderColor: PEER_COLORS.self, borderWidth: 1.5, borderDash: [4, 3],
-            pointRadius: 15, pointHoverRadius: 15, pointHitRadius: 0, order: 0
+            pointRadius: 9, pointHoverRadius: 9, pointHitRadius: 0, order: 0
         });
         datasets.push({
             type: 'scatter', label: 'self',
             data: [{ x: self.features.dT, y: sy }],
-            backgroundColor: PEER_COLORS.self, borderColor: '#fff', borderWidth: 2.5,
-            pointRadius: 9, pointHoverRadius: 10, order: 0
+            backgroundColor: PEER_COLORS.self, borderColor: PEER_COLORS.self, borderWidth: 1,
+            pointRadius: 4, pointHoverRadius: 6, order: 0
         });
     }
 
@@ -380,16 +383,17 @@ function draw_peer_chart(canvas, result, opts) {
                             if (ctx.dataset.label == 'self_measured') {
                                 return ['This system, measured ' + opts.cop_label + ' ' + fmt(self.features.cop, 2), 'before adjusting'];
                             }
+                            // Same details as the other systems
                             var s = Object.assign({ adjusted: self.adjusted }, self.features);
-                            var lines2 = describe(s, 'This system');
-                            lines2.push('Line ' + fmt(self.predicted, 2) + ', gap ' + signed(self.gap));
+                            var lines2 = describe(s, 'System ' + self_id + (opts.self_name ? ': ' + opts.self_name : '') + ' (this system)');
+                            lines2.push('Gap from line ' + signed(self.gap));
                             return lines2;
                         }
                     }
                 }
             },
             scales: {
-                x: { type: 'linear', title: { display: true, text: 'Heat-weighted flow − outside temperature (K)' }, grid: { color: '#eee' } },
+                x: { type: 'linear', min: min_x, max: max_x, title: { display: true, text: 'Heat-weighted flow − outside temperature (K)' }, grid: { color: '#eee' } },
                 y: { type: 'linear', title: { display: true, text: y_title }, grid: { color: '#eee' } }
             }
         }

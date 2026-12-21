@@ -15,7 +15,7 @@ global $settings, $session, $path;
 <script src="<?php echo $path; ?>Modules/system/photo_lightbox.js?v=5"></script>
 <script src="<?php echo $path; ?>Modules/system/photo_upload.js?v=1"></script>
 <script src="<?php echo $path; ?>theme/vendor/chart.js-4.4.1/chart.umd.js" integrity="sha384-dug+JxfBvklEQdJ4AYuBBAIScUz0bVN73xpy273gcAwHjb3qI0fXmuYNaNfdyYJG"></script>
-<script src="<?php echo $path; ?>Modules/system/system_peer_chart.js?v=4"></script>
+<script src="<?php echo $path; ?>Modules/system/system_peer_chart.js?v=6"></script>
 
 <!-- Icons from Modules/dashboard/svg_icons.svg -->
 <svg aria-hidden="true" style="position:absolute; width:0; height:0; overflow:hidden" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
@@ -252,9 +252,21 @@ global $settings, $session, $path;
                     <span><span style="display:inline-block; width:18px; height:0; border-top:2px dashed #e41a1c; vertical-align:3px"></span> Gap to the line</span>
                     <span><span style="display:inline-block; width:18px; height:2px; background:#1f77b4; vertical-align:3px"></span> Line of best fit</span>
                     <span><span style="display:inline-block; width:18px; height:10px; background:rgba(31,119,180,0.12); border:1px dashed rgba(31,119,180,0.5); vertical-align:-1px"></span> 90% of systems expected inside</span>
-                    <span v-if="peer_carnot">Other systems by % Carnot: {{ peer_carnot.min | toFixed(0) }}%
-                        <span style="display:inline-block; width:90px; height:9px; vertical-align:0; background:linear-gradient(to right,#440154,#482878,#3e4989,#31688e,#26828e,#1f9e89,#35b779,#6ece58,#b5de2b,#fde725)"></span>
-                        {{ peer_carnot.max | toFixed(0) }}%</span>
+                </div>
+                <div v-if="!peers_loading && peer_carnot" class="d-flex align-items-center flex-wrap gap-3 my-2 px-3 py-2" style="background:#f6f7f9; border-radius:6px">
+                    <div style="min-width:170px">
+                        <div style="font-weight:600">Colour: % Carnot</div>
+                        <div style="font-size:12px; color:#666">How close each heat pump gets to the theoretical maximum efficiency</div>
+                    </div>
+                    <div style="position:relative; flex:1; min-width:240px; max-width:420px; padding-top:20px">
+                        <div v-if="peer_carnot_self != null" :style="{position:'absolute', top:'0', left: Math.min(Math.max(peer_carnot_self_pos, 12), 88) + '%', transform:'translateX(-50%)', whiteSpace:'nowrap', fontSize:'13px', fontWeight:'600', color:'#e41a1c'}">This system {{ peer_carnot_self | toFixed(1) }}%</div>
+                        <div style="position:relative; height:14px; border-radius:7px; background:linear-gradient(to right,#440154,#482878,#3e4989,#31688e,#26828e,#1f9e89,#35b779,#6ece58,#b5de2b,#fde725)">
+                            <div v-if="peer_carnot_self != null" :style="{position:'absolute', left:'calc(' + peer_carnot_self_pos + '% - 2px)', top:'-4px', width:'4px', height:'22px', borderRadius:'2px', background:'#e41a1c', boxShadow:'0 0 0 1.5px #fff'}"></div>
+                        </div>
+                        <div class="d-flex justify-content-between" style="font-size:12px; color:#555; margin-top:4px">
+                            <span>{{ peer_carnot.min | toFixed(0) }}% (lowest)</span><span>{{ peer_carnot.max | toFixed(0) }}% (highest)</span>
+                        </div>
+                    </div>
                 </div>
                 <div v-show="!peers_loading && peer_result" style="position:relative; height:420px">
                     <canvas id="peer_chart"></canvas>
@@ -1137,6 +1149,7 @@ global $settings, $session, $path;
                 // With cooling, combined cooling kWh isn't only defrost
                 if (s.cooling_heat_kwh > 1) f.defrost = null;
                 f.id = this.system.id;
+                if (s.weighted_prc_carnot > 0) f.prc_carnot = s.weighted_prc_carnot;
                 return f;
             },
             // Why this system isn't in the fitted group, if it isn't
@@ -1167,6 +1180,16 @@ global $settings, $session, $path;
             },
             peer_carnot() {
                 return this.peer_result ? peer_carnot_range(this.peer_result.rows) : null;
+            },
+            // This system's % Carnot, marked on the colour key
+            peer_carnot_self() {
+                let f = this.peer_self_features;
+                return f && f.prc_carnot > 0 ? f.prc_carnot : null;
+            },
+            peer_carnot_self_pos() {
+                let c = this.peer_carnot, v = this.peer_carnot_self;
+                if (!c || v == null || !(c.max > c.min)) return 50;
+                return Math.min(Math.max(100 * (v - c.min) / (c.max - c.min), 0), 100);
             },
             peer_result() {
                 return this.peer_results[this.peer_model_shown] || null;
@@ -1301,7 +1324,9 @@ global $settings, $session, $path;
                 this.$nextTick(() => {
                     let canvas = document.getElementById('peer_chart');
                     if (!canvas || !this.peers_expanded) return;
-                    draw_peer_chart(canvas, this.peer_result, { self_id: this.system.id, cop_label: this.cop_label, path: path });
+                    let sys = this.system;
+                    let self_name = sys.hp_output + ' kW ' + sys.hp_model + ', ' + sys.location;
+                    draw_peer_chart(canvas, this.peer_result, { self_id: sys.id, self_name: self_name, cop_label: this.cop_label, path: path });
                 });
             },
             select_period: function(period) {
