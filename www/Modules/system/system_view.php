@@ -386,13 +386,22 @@ global $settings, $session, $path;
                         <template v-if="peer_explain_result.self">
                             <div class="mb-2" style="font-weight:600">This system's {{ cop_label }}, step by step</div>
                             <div class="mb-3">
-                                <template v-for="b in peer_waterfall.bars">
-                                <div v-if="b.heading" style="font-size:12px; color:#666; text-transform:uppercase; letter-spacing:0.04em; margin-top:8px">{{ b.heading }}</div>
+                                <!-- Dashed connectors carry each running total from one bar to the next -->
+                                <template v-for="(b, i) in peer_waterfall.bars">
+                                <div v-if="b.heading" class="d-flex" style="font-size:12px; color:#666; text-transform:uppercase; letter-spacing:0.04em">
+                                    <div style="width:40%; min-width:180px; padding-top:8px">{{ b.heading }}</div>
+                                    <div style="flex:1; position:relative; border-left:1px solid #ddd">
+                                        <div :style="{position:'absolute', left:b.from + '%', top:0, bottom:0, borderLeft:'1px dashed #999'}"></div>
+                                    </div>
+                                    <div style="width:70px"></div>
+                                </div>
                                 <div class="d-flex align-items-center" style="font-size:14px; min-height:28px">
                                     <div style="width:40%; min-width:180px; padding-right:10px" :style="b.total ? 'font-weight:600' : ''">{{ b.label }}<div v-if="b.sub" style="font-size:12px; color:#777; line-height:1.2">{{ b.sub }}</div></div>
-                                    <div style="flex:1; position:relative; height:20px; border-left:1px solid #ddd">
-                                        <div v-if="b.total" :style="{position:'absolute', left:'calc(' + b.to + '% - 6px)', top:'4px', width:'12px', height:'12px', borderRadius:'50%', background:b.color}"></div>
-                                        <div v-else :style="{position:'absolute', left:Math.min(b.from, b.to) + '%', width:Math.max(Math.abs(b.to - b.from), 0.4) + '%', top:'3px', height:'14px', background:b.color, borderRadius:'2px', backgroundImage:b.hatch ? 'repeating-linear-gradient(' + b.hatch + 'deg, rgba(255,255,255,0.65) 0 3px, transparent 3px 6px)' : 'none'}"></div>
+                                    <div style="flex:1; position:relative; align-self:stretch; min-height:28px; border-left:1px solid #ddd">
+                                        <div v-if="i > 0" :style="{position:'absolute', left:(b.total ? b.to : b.from) + '%', top:0, height:'50%', borderLeft:'1px dashed #999'}"></div>
+                                        <div v-if="i < peer_waterfall.bars.length - 1" :style="{position:'absolute', left:b.to + '%', top:'50%', bottom:0, borderLeft:'1px dashed #999'}"></div>
+                                        <div v-if="b.total" :style="{position:'absolute', left:'calc(' + b.to + '% - 6px)', top:'calc(50% - 6px)', width:'12px', height:'12px', borderRadius:'50%', background:b.color}"></div>
+                                        <div v-else :style="{position:'absolute', left:Math.min(b.from, b.to) + '%', width:Math.max(Math.abs(b.to - b.from), 0.4) + '%', top:'calc(50% - 7px)', height:'14px', background:b.color, borderRadius:'2px', backgroundImage:b.hatch ? 'repeating-linear-gradient(' + b.hatch + 'deg, rgba(255,255,255,0.65) 0 3px, transparent 3px 6px)' : 'none'}"></div>
                                     </div>
                                     <div style="width:70px; text-align:right" :style="{color: b.total ? '#222' : (b.hatch ? '#555' : b.color), fontWeight: b.total ? 600 : 400}">{{ b.text }}</div>
                                 </div>
