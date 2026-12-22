@@ -860,6 +860,11 @@ class SystemStats
     // with no cooling and no data flag, as on the system list chart. Returns
     // only the fields the chart needs. Cached in redis until 7am, shortly
     // after the nightly stats update.
+    //
+    // For the annual periods each row also carries the system's steady
+    // running level against the Arotherm+ datasheet (see steady_level.php),
+    // from the steady episodes in the same window, and the make, model and
+    // size for grouping like-for-like machines.
     const PEER_MIN_DAYS = array('last7' => 5, 'last30' => 24, 'last90' => 72, 'last365' => 330, 'all' => 330);
 
     public function peer_group($period)
@@ -867,7 +872,7 @@ class SystemStats
         if (!isset(self::PEER_MIN_DAYS[$period])) return false;
         $min_days = self::PEER_MIN_DAYS[$period];
 
-        $cache_key = "hpmon:peer_group:v2:$period";
+        $cache_key = "hpmon:peer_group:v3:$period";
         if ($this->redis) {
             $cached = $this->redis->get($cache_key);
             if ($cached) {
@@ -883,7 +888,7 @@ class SystemStats
                 'hp_type' => 'Air Source',
                 'data_flag' => 0
             ),
-            'meta_fields' => array('location', 'hp_model', 'hp_output'),
+            'meta_fields' => array('location', 'hp_manufacturer', 'hp_model', 'hp_output'),
             'stats_fields' => array(
                 'combined_cop', 'combined_data_length', 'combined_heat_kwh', 'combined_elec_kwh',
                 'combined_cooling_kwh', 'immersion_kwh', 'cooling_heat_kwh', 'weighted_flowT_minus_outsideT',
@@ -892,14 +897,32 @@ class SystemStats
             'stats_table' => "system_stats_{$period}_v2"
         ));
 
-        // One row per system: [id, cop, flowT - outsideT, heat kWh, defrost kWh, days, label, % Carnot]
-        $rows = array();
+        $kept = array();
         foreach ($systems as $s) {
             if (!($s->combined_cop > 0) || !($s->combined_heat_kwh > 0)) continue;
             if ($s->weighted_flowT_minus_outsideT === null || !($s->weighted_flowT_minus_outsideT > 0)) continue;
             if ($s->cooling_heat_kwh > 1) continue;
+            if ($s->combined_data_length / 86400 < $min_days) continue;
+            $kept[] = $s;
+        }
+
+        // Steady running level, annual periods only
+        $levels = array();
+        if ($period == 'last365' || $period == 'all') {
+            require_once "Modules/system/steady_level.php";
+            $qnom = array();
+            foreach ($kept as $s) {
+                if ((float) $s->hp_output > 0) $qnom[(int) $s->id] = (float) $s->hp_output;
+            }
+            $levels = SteadyLevel::levels($this->mysqli, $qnom, $period == 'last365' ? time() - 365 * 86400 : null);
+        }
+
+        // One row per system: [id, cop, flowT - outsideT, heat kWh, defrost kWh, days, label, % Carnot,
+        // steady level, steady hours, make, model, kW]
+        $rows = array();
+        foreach ($kept as $s) {
             $days = $s->combined_data_length / 86400;
-            if ($days < $min_days) continue;
+            $level = isset($levels[(int) $s->id]) ? $levels[(int) $s->id] : null;
             $rows[] = array(
                 (int) $s->id,
                 round((float) $s->combined_cop, 3),
@@ -908,7 +931,12 @@ class SystemStats
                 round((float) $s->combined_cooling_kwh, 1),
                 round($days, 1),
                 $s->hp_output . " kW " . $s->hp_model . ", " . $s->location,
-                $s->weighted_prc_carnot > 0 ? round((float) $s->weighted_prc_carnot, 1) : null
+                $s->weighted_prc_carnot > 0 ? round((float) $s->weighted_prc_carnot, 1) : null,
+                $level ? round($level[0], 4) : null,
+                $level ? round($level[1]) : null,
+                (string) $s->hp_manufacturer,
+                (string) $s->hp_model,
+                (float) $s->hp_output
             );
         }
 

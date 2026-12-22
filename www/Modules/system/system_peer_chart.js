@@ -399,3 +399,210 @@ function draw_peer_chart(canvas, result, opts) {
         }
     });
 }
+
+// ---------------------------------------------------------------------------
+// Can we explain this system's performance?
+//
+// Builds on the fits above with the steady running level against the
+// Vaillant Arotherm+ datasheet (SystemStats::peer_group, steady_level.php):
+// datasheet electricity for the same heat ÷ measured electricity in steady
+// space heating. Each step adds one term, all fitted on the same systems (those
+// with every term), so the R² values and this system's gaps compare directly.
+// A step's share of this system's gap is how much the gap shrinks when its
+// term is added, so the shares and what's left add up to the first gap.
+
+var PEER_EXPLAIN_STEPS = [
+    { key: 'dT', label: 'Flow − outside temperature', terms: ['dT'] },
+    { key: 'ln_heat', label: 'Annual heat demand', terms: ['dT', 'ln_heat'] },
+    { key: 'defrost', label: 'Defrost', terms: ['dT', 'ln_heat', 'defrost'] },
+    { key: 'level', label: 'Steady running against the datasheet', terms: ['dT', 'ln_heat', 'defrost', 'level'] }
+];
+
+function peer_complete(rows, terms) {
+    return rows.filter(function (f) {
+        return terms.every(function (t) { return f[t] != null && isFinite(f[t]); });
+    }).map(function (f) { return Object.assign({}, f); });
+}
+
+function peer_explain(peer_rows, self_id) {
+    var rows = peer_complete(peer_rows, PEER_EXPLAIN_STEPS[PEER_EXPLAIN_STEPS.length - 1].terms);
+    var self = null;
+    rows.forEach(function (f) { if (f.id == self_id) self = f; });
+    var steps = [];
+    for (var i = 0; i < PEER_EXPLAIN_STEPS.length; i++) {
+        var st = PEER_EXPLAIN_STEPS[i];
+        var fit = peer_fit(rows, st.terms);
+        if (!fit) return null;
+        steps.push({ key: st.key, label: st.label, r2: fit.r2, within90: fit.within90, gap: self ? self.residual : null });
+        rows.forEach(function (f) { f['residual_' + st.key] = f.residual; });
+    }
+    var result = { n: rows.length, steps: steps, rows: rows, self: null };
+    if (self) {
+        var last = steps[steps.length - 1].gap;
+        var parts = [];
+        for (var k = 1; k < steps.length; k++) parts.push({ key: steps[k].key, label: steps[k].label, value: steps[k - 1].gap - steps[k].gap });
+        var smaller = rows.filter(function (f) { return f.id != self_id && Math.abs(f.residual_level) < Math.abs(last); }).length;
+        result.self = {
+            cop: self.cop,
+            expected: self.cop - steps[0].gap,
+            gap: steps[0].gap,
+            parts: parts,
+            unexplained: last,
+            // Share of the first gap accounted for by the extra terms
+            explained_share: Math.abs(steps[0].gap) > 0.02 ? 1 - last / steps[0].gap : null,
+            unexplained_rank: rows.length > 1 ? 100 * smaller / (rows.length - 1) : null,
+            level: self.level
+        };
+    }
+    return result;
+}
+
+// Make, model and size as one key, ignoring case and spacing
+function peer_norm(s) { return String(s == null ? '' : s).toLowerCase().replace(/\s+/g, ' ').trim(); }
+function peer_group_key(f, with_size) {
+    var k = peer_norm(f.make) + '|' + peer_norm(f.model);
+    return with_size ? k + '|' + (+f.kw) : k;
+}
+
+// Level chart: SPF adjusted to the group's typical flow − outside, annual heat
+// and defrost, against the steady running level. The vertical gap to the line
+// is this system's gap from the full model (what's left unexplained).
+function peer_level_analyse(peer_rows, self_id) {
+    var terms = ['level', 'dT', 'ln_heat', 'defrost'];
+    var rows = peer_complete(peer_rows, terms);
+    var fit = peer_fit(rows, terms);
+    if (!fit) return null;
+    var medians = {};
+    terms.slice(1).forEach(function (t) { medians[t] = peer_median(rows.map(function (f) { return f[t]; })); });
+    rows.forEach(function (f) {
+        var y = f.cop;
+        terms.forEach(function (t, i) { if (t != 'level') y -= fit.coef[i + 1] * (f[t] - medians[t]); });
+        f.adjusted = y;
+    });
+    var line_x = function (level) {
+        var f = { level: level };
+        terms.slice(1).forEach(function (t) { f[t] = medians[t]; });
+        return peer_row_vector(f, terms);
+    };
+    var self = null;
+    rows.forEach(function (f) { if (f.id == self_id) self = f; });
+    return { fit: fit, rows: rows, medians: medians, line_x: line_x, self: self };
+}
+
+// Summary of one group for the table under the level chart
+function peer_level_group_stats(rows, self, filter) {
+    var g = rows.filter(filter);
+    var others = g.filter(function (f) { return !self || f.id != self.id; });
+    if (!g.length) return null;
+    var s = {
+        n: g.length,
+        level: peer_median(g.map(function (f) { return f.level; })),
+        cop: peer_median(g.map(function (f) { return f.cop; })),
+        gap: peer_median(g.map(function (f) { return f.residual; }))
+    };
+    if (self && others.length) {
+        s.level_rank = 100 * others.filter(function (f) { return f.level < self.level; }).length / others.length;
+    }
+    return s;
+}
+
+var peer_level_chart = null;
+
+function draw_peer_level_chart(canvas, result, opts) {
+    if (peer_level_chart) { peer_level_chart.destroy(); peer_level_chart = null; }
+    if (!result) return;
+    var fit = result.fit, self = result.self, in_group = opts.in_group;
+
+    var member = [], other = [];
+    result.rows.forEach(function (f) {
+        if (self && f.id == self.id) return;
+        (in_group(f) ? member : other).push({ x: f.level, y: f.adjusted, row: f });
+    });
+
+    var xs = result.rows.map(function (f) { return f.level; });
+    var min_x = Math.floor(Math.min.apply(null, xs) * 20) / 20, max_x = Math.ceil(Math.max.apply(null, xs) * 20) / 20;
+    var line = [], upper = [], lower = [];
+    for (var i = 0; i <= 40; i++) {
+        var lv = min_x + (max_x - min_x) * i / 40, x = result.line_x(lv), y = peer_dot(fit.coef, x), h = peer_interval(fit, x);
+        line.push({ x: lv, y: y }); upper.push({ x: lv, y: y + h }); lower.push({ x: lv, y: y - h });
+    }
+
+    var datasets = [
+        { type: 'scatter', label: 'others', data: other, backgroundColor: 'rgba(160,160,160,0.35)', borderColor: 'rgba(160,160,160,0.35)', pointRadius: 3.5, pointHoverRadius: 5, order: 4 },
+        { type: 'scatter', label: 'members', data: member, backgroundColor: 'rgba(31,158,137,0.8)', borderColor: '#fff', borderWidth: 0.5, pointRadius: 5, pointHoverRadius: 7, order: 3 },
+        { type: 'line', label: 'fit', data: line, borderColor: PEER_COLORS.line, borderWidth: 2, pointRadius: 0, pointHitRadius: 0, fill: false, order: 2 },
+        { type: 'line', label: 'band', data: upper, borderColor: PEER_COLORS.band_line, borderWidth: 1, borderDash: [6, 4], pointRadius: 0, pointHitRadius: 0, backgroundColor: PEER_COLORS.band_fill, fill: '+1', order: 2 },
+        { type: 'line', label: 'band', data: lower, borderColor: PEER_COLORS.band_line, borderWidth: 1, borderDash: [6, 4], pointRadius: 0, pointHitRadius: 0, fill: false, order: 2 }
+    ];
+    var gap_index = null;
+    if (self) {
+        gap_index = datasets.length;
+        datasets.push({
+            type: 'line', label: 'gap',
+            data: [{ x: self.level, y: self.adjusted }, { x: self.level, y: self.adjusted - self.residual }],
+            borderColor: PEER_COLORS.self, borderWidth: 1.5, borderDash: [4, 3],
+            pointRadius: [0, 5], pointBackgroundColor: PEER_COLORS.line, pointBorderColor: '#fff', pointBorderWidth: 1.5,
+            pointHitRadius: 0, fill: false, order: 1
+        });
+        datasets.push({ type: 'scatter', label: 'self_ring', data: [{ x: self.level, y: self.adjusted }], backgroundColor: 'rgba(0,0,0,0)', borderColor: PEER_COLORS.self, borderWidth: 1.5, borderDash: [4, 3], pointRadius: 9, pointHitRadius: 0, order: 0 });
+        datasets.push({ type: 'scatter', label: 'self', data: [{ x: self.level, y: self.adjusted, row: self }], backgroundColor: PEER_COLORS.self, borderColor: PEER_COLORS.self, pointRadius: 4, pointHoverRadius: 6, order: 0 });
+    }
+
+    var fmt = function (v, d) { return v == null || !isFinite(v) ? '–' : v.toFixed(d); };
+    var signed = function (v) { return (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2); };
+    var describe = function (f, label) {
+        return [label,
+            opts.cop_label + ' ' + fmt(f.cop, 2) + ' (adjusted ' + fmt(f.adjusted, 2) + ')',
+            'Steady running ' + fmt(f.level, 3) + ' of the datasheet (' + fmt(f.level_hours, 0) + ' h)',
+            'Flow − outside ' + fmt(f.dT, 1) + ' K, ' + fmt(f.heat_mwh, 1) + ' MWh/year, defrost ' + fmt(f.defrost, 1) + '%',
+            'Gap from line ' + signed(f.residual)];
+    };
+    var med = result.medians;
+
+    peer_level_chart = new Chart(canvas, {
+        type: 'scatter',
+        data: { datasets: datasets },
+        plugins: [peer_gap_label_plugin],
+        options: {
+            responsive: true, maintainAspectRatio: false, animation: false,
+            layout: { padding: { top: 10, right: 10 } },
+            interaction: { mode: 'nearest', intersect: true },
+            onClick: function (e, items) {
+                for (var i = 0; i < items.length; i++) {
+                    var raw = items[i].element && items[i].element.$context ? items[i].element.$context.raw : null;
+                    if (raw && raw.row && (!self || raw.row.id != self.id)) { window.location = opts.path + 'system/view?id=' + raw.row.id; return; }
+                }
+            },
+            onHover: function (e, items) {
+                var link = items.some(function (it) { var r = it.element && it.element.$context && it.element.$context.raw; return r && r.row && (!self || r.row.id != self.id); });
+                e.native.target.style.cursor = link ? 'pointer' : 'default';
+            },
+            plugins: {
+                legend: { display: false },
+                peer_gap_label: self ? {
+                    text: opts.cop_label + ' ' + fmt(self.adjusted, 2) + ' adjusted',
+                    subtext: signed(self.residual) + ' not explained',
+                    fit_text: 'line: ' + fmt(self.adjusted - self.residual, 2),
+                    color: PEER_COLORS.self, dataset_index: gap_index
+                } : null,
+                tooltip: {
+                    filter: function (item) { return ['others', 'members', 'self'].indexOf(item.dataset.label) != -1; },
+                    callbacks: {
+                        title: function () { return ''; },
+                        label: function (ctx) {
+                            var f = ctx.raw.row;
+                            if (self && f.id == self.id) return describe(f, 'This system');
+                            var lines = describe(f, 'System ' + f.id + ': ' + f.name);
+                            lines.push('Click to open');
+                            return lines;
+                        }
+                    }
+                }
+            },
+            scales: {
+                x: { type: 'linear', min: min_x, max: max_x, title: { display: true, text: 'Steady running against the Arotherm+ datasheet (1.0 = as the datasheet)' }, grid: { color: '#eee' } },
+                y: { type: 'linear', title: { display: true, text: opts.cop_label + ' adjusted to ' + med.dT.toFixed(0) + ' K, ' + Math.exp(med.ln_heat).toFixed(1) + ' MWh/year, ' + med.defrost.toFixed(1) + '% defrost' }, grid: { color: '#eee' } }
+            }
+        }
+    });
+}

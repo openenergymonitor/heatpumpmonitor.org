@@ -15,7 +15,7 @@ global $settings, $session, $path;
 <script src="<?php echo $path; ?>Modules/system/photo_lightbox.js?v=5"></script>
 <script src="<?php echo $path; ?>Modules/system/photo_upload.js?v=1"></script>
 <script src="<?php echo $path; ?>theme/vendor/chart.js-4.4.1/chart.umd.js" integrity="sha384-dug+JxfBvklEQdJ4AYuBBAIScUz0bVN73xpy273gcAwHjb3qI0fXmuYNaNfdyYJG"></script>
-<script src="<?php echo $path; ?>Modules/system/system_peer_chart.js?v=6"></script>
+<script src="<?php echo $path; ?>Modules/system/system_peer_chart.js?v=7"></script>
 
 <!-- Icons from Modules/dashboard/svg_icons.svg -->
 <svg aria-hidden="true" style="position:absolute; width:0; height:0; overflow:hidden" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
@@ -228,8 +228,9 @@ global $settings, $session, $path;
         <!-- Projected annual SPF for systems with less than a year of data, see scripts/projected_spf.php -->
         <!-- Comparison with other systems: see system_peer_chart.js and SystemStats::peer_group -->
         <div class="card mt-3" v-if="show_peers">
-            <h5 class="card-header" style="cursor:pointer" @click="toggle_peers">Compared with other systems <i :class="'bi bi-' + (peers_expanded ? 'dash' : 'plus') + '-lg float-end'"></i></h5>
+            <h5 class="card-header" style="cursor:pointer" @click="toggle_peers">Can we explain this system's performance? <i :class="'bi bi-' + (peers_expanded ? 'dash' : 'plus') + '-lg float-end'"></i></h5>
             <div class="card-body" v-if="peers_expanded">
+                <h6 class="mb-1" style="font-weight:600">1. Operating conditions</h6>
                 <p class="mb-2">
                     {{ cop_label }} against heat-weighted flow minus outside temperature, {{ peer_period_label }}, for public MID-metered air source systems
                     (H4 boundary, no cooling<span v-if="peer_group">, at least {{ peer_group.min_days }} days of data</span>).
@@ -304,6 +305,115 @@ global $settings, $session, $path;
                         <span v-if="peer_annual">Systems with a bigger annual heat demand tend to do a bit better, and those that defrost more a bit worse.</span>
                         Click on any point to see that system.
                     </p>
+                </template>
+
+                <!-- Parts 2 and 3: steady running against the datasheet, and how much is explained -->
+                <template v-if="!peers_loading && peer_group && peer_annual">
+                    <hr class="my-4">
+                    <h6 class="mb-1" style="font-weight:600">2. Steady running against the datasheet</h6>
+                    <p class="mb-2">
+                        How much electricity the heat pump uses in steady space heating, against what the Vaillant Arotherm+ datasheet would use
+                        for the same heat at the same flow and outside temperatures (1.05 = 5% less electricity than the datasheet).
+                        It's the "Against the datasheet" figure in the Measurements card, here over the {{ peer_period_label }}<span v-if="!peer_self_arotherm">.
+                        This heat pump isn't an Arotherm+: the datasheet is used as a common benchmark, like % Carnot</span>.
+                    </p>
+                    <template v-if="peer_level_result">
+                        <div class="d-flex align-items-center flex-wrap gap-2 mb-2">
+                            <span style="font-size:14px; color:#666">Highlight:</span>
+                            <div class="btn-group btn-group-sm">
+                                <button v-for="g in peer_level_groups" type="button" class="btn" :class="peer_level_group_shown==g.key ? 'btn-primary' : 'btn-outline-secondary'"
+                                    :disabled="!g.enabled" :title="g.enabled ? '' : 'Needs at least 3 other systems'" @click="peer_level_group=g.key">{{ g.label }} ({{ g.n }})</button>
+                            </div>
+                        </div>
+                        <div class="d-flex flex-wrap gap-3 mb-1" style="font-size:13px; color:#444">
+                            <span><span style="display:inline-block; width:11px; height:11px; border-radius:50%; background:#e41a1c; vertical-align:-1px"></span> This system</span>
+                            <span><span style="display:inline-block; width:11px; height:11px; border-radius:50%; background:rgba(31,158,137,0.8); vertical-align:-1px"></span> {{ peer_level_group_label }}</span>
+                            <span v-if="peer_level_group_shown!='all'"><span style="display:inline-block; width:11px; height:11px; border-radius:50%; background:rgba(160,160,160,0.5); vertical-align:-1px"></span> Other systems</span>
+                            <span><span style="display:inline-block; width:18px; height:2px; background:#1f77b4; vertical-align:3px"></span> Line of best fit</span>
+                            <span><span style="display:inline-block; width:18px; height:0; border-top:2px dashed #e41a1c; vertical-align:3px"></span> Not explained</span>
+                        </div>
+                        <div style="position:relative; height:400px">
+                            <canvas id="peer_level_chart"></canvas>
+                        </div>
+                        <p class="mt-2 mb-2" style="font-size:14px; color:#666">
+                            Each point is moved up or down to where it would sit at the group's typical flow − outside temperature, annual heat and defrost,
+                            so the line shows what steady running efficiency adds once those are allowed for.
+                        </p>
+                        <table class="table table-sm mb-2" style="text-align:center; font-size:14px">
+                            <tr>
+                                <th style="text-align:left">Group</th>
+                                <th>Systems</th>
+                                <th>Median against the datasheet</th>
+                                <th title="Gap from the line with flow − outside, annual heat, defrost and steady running all allowed for">Median not explained</th>
+                                <th>This system's steady running</th>
+                            </tr>
+                            <tr v-for="g in peer_level_groups" v-if="g.stats" :style="g.key==peer_level_group_shown ? 'font-weight:bold' : ''">
+                                <td style="text-align:left">{{ g.long_label }}</td>
+                                <td>{{ g.stats.n }}</td>
+                                <td>{{ g.stats.level | toFixed(3) }}</td>
+                                <td>{{ g.stats.gap >= 0 ? '+' : '−' }}{{ Math.abs(g.stats.gap) | toFixed(2) }}</td>
+                                <td><span v-if="g.stats.level_rank != null && g.n > 1">better than {{ g.stats.level_rank | toFixed(0) }}%</span><span v-else>–</span></td>
+                            </tr>
+                        </table>
+                        <p class="mb-0" style="font-size:14px; color:#666" v-if="peer_level_result.self">
+                            This system: <b>{{ peer_level_result.self.level | toFixed(3) }}</b> of the datasheet over {{ peer_level_result.self.level_hours | toFixed(0) }} hours of steady running,
+                            {{ Math.abs(Math.round(100 * (1 / peer_level_result.self.level - 1))) }}% {{ peer_level_result.self.level >= 1 ? 'less' : 'more' }} electricity than the datasheet for the same heat.
+                        </p>
+                        <p class="mb-0" style="font-size:14px; color:#666" v-else>{{ peer_level_missing }}</p>
+                    </template>
+                    <p v-else style="font-size:14px; color:#666">Not enough systems with steady running episodes for this period.</p>
+
+                    <hr class="my-4">
+                    <h6 class="mb-1" style="font-weight:600">3. How much can we explain?</h6>
+                    <template v-if="peer_explain_result">
+                        <p class="mb-2">
+                            Each step adds one thing to the fit, across the {{ peer_explain_result.n }} systems that have all of them.
+                        </p>
+                        <table class="table table-sm mb-3" style="text-align:center; font-size:14px">
+                            <tr>
+                                <th style="text-align:left">Fitted to</th>
+                                <th title="Share of the spread between systems explained by the fit">Explains (R²)</th>
+                                <th>90% of systems within</th>
+                                <th>This system's gap</th>
+                            </tr>
+                            <tr v-for="(st, i) in peer_explain_result.steps">
+                                <td style="text-align:left"><span v-if="i>0">+ </span>{{ st.label }}</td>
+                                <td>{{ (100 * st.r2) | toFixed(0) }}%</td>
+                                <td>±{{ st.within90 | toFixed(2) }}</td>
+                                <td><span v-if="st.gap != null">{{ st.gap >= 0 ? '+' : '−' }}{{ Math.abs(st.gap) | toFixed(2) }}</span><span v-else>–</span></td>
+                            </tr>
+                        </table>
+
+                        <template v-if="peer_explain_result.self">
+                            <div class="mb-2" style="font-weight:600">This system's {{ cop_label }}, step by step</div>
+                            <div class="mb-3">
+                                <div v-for="b in peer_waterfall.bars" class="d-flex align-items-center" style="font-size:14px; min-height:28px">
+                                    <div style="width:40%; min-width:180px; padding-right:10px" :style="b.total ? 'font-weight:600' : ''">{{ b.label }}</div>
+                                    <div style="flex:1; position:relative; height:20px; border-left:1px solid #ddd">
+                                        <div v-if="b.total" :style="{position:'absolute', left:'calc(' + b.to + '% - 6px)', top:'4px', width:'12px', height:'12px', borderRadius:'50%', background:b.color}"></div>
+                                        <div v-else :style="{position:'absolute', left:Math.min(b.from, b.to) + '%', width:Math.max(Math.abs(b.to - b.from), 0.4) + '%', top:'3px', height:'14px', background:b.color, borderRadius:'2px', backgroundImage:b.hatch ? 'repeating-linear-gradient(45deg, rgba(255,255,255,0.6) 0 3px, transparent 3px 6px)' : 'none'}"></div>
+                                    </div>
+                                    <div style="width:70px; text-align:right" :style="{color: b.total ? '#222' : b.color, fontWeight: b.total ? 600 : 400}">{{ b.text }}</div>
+                                </div>
+                                <div class="d-flex" style="font-size:11px; color:#888">
+                                    <div style="width:40%; min-width:180px"></div>
+                                    <div style="flex:1" class="d-flex justify-content-between"><span>{{ peer_waterfall.min | toFixed(1) }}</span><span>{{ peer_waterfall.max | toFixed(1) }}</span></div>
+                                    <div style="width:70px"></div>
+                                </div>
+                            </div>
+                            <p class="mb-2">
+                                <span v-html="peer_explain_summary"></span>
+                            </p>
+                        </template>
+                        <p class="mb-2" v-else style="font-size:14px; color:#666">{{ peer_level_missing || 'This system is not one of the fitted systems.' }}</p>
+                        <p class="mb-0" style="font-size:14px; color:#666">
+                            What's left includes how the system runs outside steady space heating (start-ups and short cycles, hot water, running below
+                            minimum speed, standby), the accuracy of the meters (about ±0.10 on {{ cop_label }}), and anything the fits miss.
+                            Steady running against the datasheet says where a difference shows up, not yet why: a heat meter whose flow reads a few percent
+                            low would look the same as a heat pump running below its datasheet.
+                        </p>
+                    </template>
+                    <p v-else style="font-size:14px; color:#666">Not enough systems with all the figures for this period.</p>
                 </template>
             </div>
         </div>
@@ -1012,6 +1122,7 @@ global $settings, $session, $path;
             peer_error: '',
             peer_data: {},
             peer_model: 'dT',
+            peer_level_group: null,
             peer_models: PEER_MODELS,
             peer_model_names: {
                 dT: 'Flow − outside',
@@ -1194,6 +1305,105 @@ global $settings, $session, $path;
             peer_result() {
                 return this.peer_results[this.peer_model_shown] || null;
             },
+            // Parts 2 and 3: steady running level and the step by step explanation
+            peer_self_row() {
+                let g = this.peer_group;
+                if (!g) return null;
+                return g.rows.find(r => r.id == this.system.id) || null;
+            },
+            peer_self_arotherm() {
+                return /arotherm/i.test((this.system.hp_manufacturer || '') + ' ' + (this.system.hp_model || ''));
+            },
+            peer_level_result() {
+                let g = this.peer_group;
+                if (!g || !this.peer_annual) return null;
+                return peer_level_analyse(g.rows, this.system.id);
+            },
+            peer_level_missing() {
+                if (!this.peer_self_row) return 'This system isn\'t one of the fitted systems' + (this.peer_self_excluded.length ? ' (' + this.peer_self_excluded.join('; ') + ')' : '') + ', so it has no steady running figure here.';
+                let r = this.peer_self_row;
+                if (r.level == null) return 'This system has too few hours of steady space heating at 30–70 rps in the datasheet\'s range (20 hours needed), or no steady episodes for the period, so steady running can\'t be compared.';
+                if (r.defrost == null) return 'This system has no defrost figure for the period.';
+                return '';
+            },
+            // Highlight groups: all, same make and model, same make, model and size
+            peer_level_groups() {
+                let res = this.peer_level_result;
+                if (!res) return [];
+                let sys = this.system;
+                let me = { make: sys.hp_manufacturer, model: sys.hp_model, kw: sys.hp_output };
+                let mk = peer_group_key(me, false), mks = peer_group_key(me, true);
+                let name = [sys.hp_manufacturer, sys.hp_model].filter(x => x).join(' ');
+                let self = res.self;
+                let defs = [
+                    { key: 'all', label: 'All systems', long_label: 'All systems', filter: f => true },
+                    { key: 'model', label: 'All ' + name, long_label: name + ', all sizes', filter: f => peer_group_key(f, false) == mk },
+                    { key: 'model_kw', label: (+sys.hp_output) + ' kW ' + name, long_label: (+sys.hp_output) + ' kW ' + name, filter: f => peer_group_key(f, true) == mks }
+                ];
+                return defs.map(d => {
+                    let stats = peer_level_group_stats(res.rows, self, d.filter);
+                    let n = stats ? stats.n : 0;
+                    let others = n - (self && d.filter(self) ? 1 : 0);
+                    return Object.assign(d, { n: n, stats: stats, enabled: d.key == 'all' || others >= 3 });
+                });
+            },
+            peer_level_group_shown() {
+                let groups = this.peer_level_groups;
+                let pick = this.peer_level_group;
+                let g = groups.find(x => x.key == pick && x.enabled);
+                if (g) return g.key;
+                // Default: the narrowest group with enough systems
+                for (let i = groups.length - 1; i >= 0; i--) if (groups[i].enabled) return groups[i].key;
+                return 'all';
+            },
+            peer_level_group_label() {
+                let g = this.peer_level_groups.find(x => x.key == this.peer_level_group_shown);
+                return g ? (g.key == 'all' ? 'Other systems' : 'Other ' + g.long_label) : '';
+            },
+            peer_explain_result() {
+                let g = this.peer_group;
+                if (!g || !this.peer_annual) return null;
+                return peer_explain(g.rows, this.system.id);
+            },
+            // Waterfall bars on a common scale, as % of its width
+            peer_waterfall() {
+                let r = this.peer_explain_result;
+                if (!r || !r.self) return null;
+                let s = r.self, steps = [], v = s.expected;
+                let pos = '#2a9d5c', neg = '#d9822b';
+                let fmt = x => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(2);
+                steps.push({ label: 'Expected from flow − outside temperature', total: true, value: v, color: '#1f77b4', text: v.toFixed(2) });
+                s.parts.forEach(p => {
+                    steps.push({ label: p.label, from: v, value: v + p.value, color: p.value >= 0 ? pos : neg, text: fmt(p.value) });
+                    v += p.value;
+                });
+                steps.push({ label: 'Not explained', from: v, value: v + s.unexplained, color: '#888', hatch: true, text: fmt(s.unexplained) });
+                steps.push({ label: 'Measured ' + this.cop_label, total: true, value: s.cop, color: '#e41a1c', text: s.cop.toFixed(2) });
+                let vals = [];
+                steps.forEach(b => { vals.push(b.value); if (b.from != null) vals.push(b.from); });
+                let min = Math.floor((Math.min.apply(null, vals) - 0.1) * 10) / 10, max = Math.ceil((Math.max.apply(null, vals) + 0.1) * 10) / 10;
+                let p = x => 100 * (x - min) / (max - min);
+                steps.forEach(b => { b.to = p(b.value); if (b.from != null) b.from = p(b.from); });
+                return { bars: steps, min: min, max: max };
+            },
+            peer_explain_summary() {
+                let r = this.peer_explain_result;
+                if (!r || !r.self) return '';
+                let s = r.self, first = r.steps[0], last = r.steps[r.steps.length - 1];
+                let f2 = x => Math.abs(x).toFixed(2);
+                let dir = s.gap >= 0 ? 'above' : 'below';
+                let conditions = s.parts.filter(p => p.key != 'level').reduce((a, p) => a + p.value, 0);
+                let level = s.parts.find(p => p.key == 'level');
+                let txt = 'Across these ' + r.n + ' systems, flow − outside temperature explains <b>' + Math.round(100 * first.r2) + '%</b> of the spread in ' + this.cop_label +
+                    ', and all four together <b>' + Math.round(100 * last.r2) + '%</b>. ';
+                txt += 'This system is <b>' + f2(s.gap) + ' ' + dir + '</b> the flow − outside line. ';
+                txt += 'Annual heat and defrost account for ' + (conditions >= 0 ? '+' : '−') + f2(conditions) + ', and steady running against the datasheet for ' +
+                    (level.value >= 0 ? '+' : '−') + f2(level.value) + ', leaving <b>' + (s.unexplained >= 0 ? '+' : '−') + f2(s.unexplained) + ' not explained</b>';
+                if (s.explained_share != null && s.explained_share > 0 && s.explained_share <= 1) txt += ' (we can explain about ' + Math.round(100 * s.explained_share) + '% of its gap)';
+                txt += '. ';
+                if (s.unexplained_rank != null) txt += 'That unexplained part is larger than for ' + Math.round(s.unexplained_rank) + '% of the other systems.';
+                return txt;
+            },
             // Show SPF rather than COP when viewing a period long enough to span a full season
             cop_label() {
                 if (this.stats_period != 'all' && this.stats_period != 'last365') return 'COP';
@@ -1284,6 +1494,9 @@ global $settings, $session, $path;
             peer_result: function() {
                 if (this.peers_expanded) this.draw_peers();
             },
+            peer_level_group_shown: function() {
+                if (this.peers_expanded) this.draw_peer_level();
+            },
             stats_period: function() {
                 if (this.peers_expanded) this.load_peers();
             }
@@ -1308,6 +1521,11 @@ global $settings, $session, $path;
                             f.id = r[0];
                             f.name = r[6];
                             f.prc_carnot = r[7];
+                            f.level = r[8] != null ? r[8] : null;
+                            f.level_hours = r[9];
+                            f.make = r[10];
+                            f.model = r[11];
+                            f.kw = r[12];
                             return Object.freeze(f);
                         });
                         this.$set(this.peer_data, period, Object.freeze({ min_days: d.min_days, rows: rows }));
@@ -1327,6 +1545,17 @@ global $settings, $session, $path;
                     let sys = this.system;
                     let self_name = sys.hp_output + ' kW ' + sys.hp_model + ', ' + sys.location;
                     draw_peer_chart(canvas, this.peer_result, { self_id: sys.id, self_name: self_name, cop_label: this.cop_label, path: path });
+                    this.draw_peer_level();
+                });
+            },
+            draw_peer_level: function() {
+                this.$nextTick(() => {
+                    let canvas = document.getElementById('peer_level_chart');
+                    if (!canvas || !this.peers_expanded) return;
+                    let g = this.peer_level_groups.find(x => x.key == this.peer_level_group_shown);
+                    draw_peer_level_chart(canvas, this.peer_level_result, {
+                        in_group: g ? g.filter : (f => true), cop_label: this.cop_label, path: path
+                    });
                 });
             },
             select_period: function(period) {
