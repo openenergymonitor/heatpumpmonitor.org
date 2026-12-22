@@ -312,10 +312,8 @@ global $settings, $session, $path;
                     <hr class="my-4">
                     <h6 class="mb-1" style="font-weight:600">2. Steady running against the datasheet</h6>
                     <p class="mb-2">
-                        How much electricity the heat pump uses in steady space heating, against what the Vaillant Arotherm+ datasheet would use
-                        for the same heat at the same flow and outside temperatures (1.05 = 5% less electricity than the datasheet).
-                        It's the "Against the datasheet" figure in the Measurements card, here over the {{ peer_period_label }}<span v-if="!peer_self_arotherm">.
-                        This heat pump isn't an Arotherm+: the datasheet is used as a common benchmark, like % Carnot</span>.
+                        Electricity used in steady space heating against the Vaillant Arotherm+ datasheet for the same heat and temperatures:
+                        1.05 means 5% less than the datasheet. We use the Vaillant Arotherm+ datasheet here as a common yardstick, like % Carnot.
                     </p>
                     <template v-if="peer_level_result">
                         <div class="d-flex align-items-center flex-wrap gap-2 mb-2">
@@ -336,16 +334,15 @@ global $settings, $session, $path;
                             <canvas id="peer_level_chart"></canvas>
                         </div>
                         <p class="mt-2 mb-2" style="font-size:14px; color:#666">
-                            Each point is moved up or down to where it would sit at the group's typical flow − outside temperature, annual heat and defrost,
-                            so the line shows what steady running efficiency adds once those are allowed for.
+                            Points are adjusted to typical flow − outside temperature, annual heat and defrost, so the line shows the effect of steady running alone.
                         </p>
                         <table class="table table-sm mb-2" style="text-align:center; font-size:14px">
                             <tr>
                                 <th style="text-align:left">Group</th>
                                 <th>Systems</th>
-                                <th>Median against the datasheet</th>
-                                <th title="Gap from the line with flow − outside, annual heat, defrost and steady running all allowed for">Median not explained</th>
-                                <th>This system's steady running</th>
+                                <th>Median vs datasheet</th>
+                                <th title="Gap from the line once flow − outside, annual heat, defrost and steady running are allowed for">Median not explained</th>
+                                <th>This system</th>
                             </tr>
                             <tr v-for="g in peer_level_groups" v-if="g.stats" :style="g.key==peer_level_group_shown ? 'font-weight:bold' : ''">
                                 <td style="text-align:left">{{ g.long_label }}</td>
@@ -356,8 +353,9 @@ global $settings, $session, $path;
                             </tr>
                         </table>
                         <p class="mb-0" style="font-size:14px; color:#666" v-if="peer_level_result.self">
-                            This system: <b>{{ peer_level_result.self.level | toFixed(3) }}</b> of the datasheet over {{ peer_level_result.self.level_hours | toFixed(0) }} hours of steady running,
-                            {{ Math.abs(Math.round(100 * (1 / peer_level_result.self.level - 1))) }}% {{ peer_level_result.self.level >= 1 ? 'less' : 'more' }} electricity than the datasheet for the same heat.
+                            This system: <b>{{ peer_level_result.self.level | toFixed(3) }}</b> of the datasheet over {{ peer_level_result.self.level_hours | toFixed(0) }} hours,
+                            <span v-if="Math.round(100 * (1 / peer_level_result.self.level - 1)) == 0">using about the same electricity.</span>
+                            <span v-else>using {{ Math.abs(Math.round(100 * (1 / peer_level_result.self.level - 1))) }}% {{ peer_level_result.self.level >= 1 ? 'less' : 'more' }} electricity.</span>
                         </p>
                         <p class="mb-0" style="font-size:14px; color:#666" v-else>{{ peer_level_missing }}</p>
                     </template>
@@ -367,10 +365,8 @@ global $settings, $session, $path;
                     <h6 class="mb-1" style="font-weight:600">3. How much can we explain?</h6>
                     <template v-if="peer_explain_result">
                         <p class="mb-2">
-                            Each step adds one thing to the fit, across the {{ peer_explain_result.n }} systems that have all of them.
-                            The first four are explanations: things about the system's conditions or the kind of heat pump it is.
-                            The last one isn't: a system's own steady running is measured with the same meters as its {{ cop_label }},
-                            so it shows where a difference is, not why.
+                            Each step adds one factor to the fit. The first four are explanations, based on linear regression and the typical
+                            level of matching models. The last two parts are the remaining gap, which we can't yet explain.
                         </p>
                         <table class="table table-sm mb-3" style="text-align:center; font-size:14px">
                             <tr>
@@ -380,7 +376,7 @@ global $settings, $session, $path;
                                 <th>This system's gap</th>
                             </tr>
                             <tr v-for="(st, i) in peer_explain_result.steps" :style="st.explains ? '' : 'color:#777; font-style:italic'">
-                                <td style="text-align:left"><span v-if="i>0">+ </span>{{ st.label }}<span v-if="!st.explains" style="font-size:12px"> (shows where, not why)</span></td>
+                                <td style="text-align:left"><span v-if="i>0">+ </span>{{ st.label }}<span v-if="!st.explains" style="font-size:12px"> (where, not why)</span></td>
                                 <td>{{ (100 * st.r2) | toFixed(0) }}%</td>
                                 <td>±{{ st.within90 | toFixed(2) }}</td>
                                 <td><span v-if="st.gap != null">{{ st.gap >= 0 ? '+' : '−' }}{{ Math.abs(st.gap) | toFixed(2) }}</span><span v-else>–</span></td>
@@ -413,11 +409,11 @@ global $settings, $session, $path;
                         </template>
                         <p class="mb-2" v-else style="font-size:14px; color:#666">{{ peer_level_missing || 'This system is not one of the fitted systems.' }}</p>
                         <p class="mb-0" style="font-size:14px; color:#666">
-                            <b>Shows up in steady running:</b> this heat pump's steady space heating against the typical figure for its make, model and size.
-                            It could be the unit itself, how it's installed, or the meters and sensors: a heat meter whose flow reads a few percent low looks
-                            the same as a heat pump running below its datasheet.
-                            <b>Shows up in the rest of the running:</b> start-ups and short cycles, hot water, running below minimum speed, standby,
-                            the accuracy of the meters (about ±0.10 on {{ cop_label }}), and anything the fits miss.
+                            <b>In steady running:</b> the unit itself or how it's installed.
+                            <b>In the rest of the running:</b> cycling, hot water, running below minimum speed, standby, and anything the fits miss.
+                            <b>Metering, in both:</b> on a correctly installed system we expect the measured {{ cop_label }} to be accurate to about ±0.10,
+                            but it could be more: the meter standard allows up to about ±0.29, and glycol, a very small flow − return difference
+                            or a poor sensor install can add error. A heat meter reading a few percent low looks the same as a heat pump running below its datasheet.
                         </p>
                     </template>
                     <p v-else style="font-size:14px; color:#666">Not enough systems with all the figures for this period.</p>
@@ -1321,19 +1317,16 @@ global $settings, $session, $path;
                 if (!g) return null;
                 return g.rows.find(r => r.id == this.system.id) || null;
             },
-            peer_self_arotherm() {
-                return /arotherm/i.test((this.system.hp_manufacturer || '') + ' ' + (this.system.hp_model || ''));
-            },
             peer_level_result() {
                 let g = this.peer_group;
                 if (!g || !this.peer_annual) return null;
                 return peer_level_analyse(g.rows, this.system.id);
             },
             peer_level_missing() {
-                if (!this.peer_self_row) return 'This system isn\'t one of the fitted systems' + (this.peer_self_excluded.length ? ' (' + this.peer_self_excluded.join('; ') + ')' : '') + ', so it has no steady running figure here.';
+                if (!this.peer_self_row) return 'Not in the fitted group' + (this.peer_self_excluded.length ? ' (' + this.peer_self_excluded.join('; ') + ')' : '') + '.';
                 let r = this.peer_self_row;
-                if (r.level == null) return 'This system has too few hours of steady space heating at 30–70 rps in the datasheet\'s range (20 hours needed), or no steady episodes for the period, so steady running can\'t be compared.';
-                if (r.defrost == null) return 'This system has no defrost figure for the period.';
+                if (r.level == null) return 'Fewer than 20 hours of steady space heating at 30–70 rps within the datasheet\'s range, so no steady running figure.';
+                if (r.defrost == null) return 'No defrost figure for this period.';
                 return '';
             },
             // Highlight groups: all, same make and model, same make, model and size
@@ -1393,12 +1386,12 @@ global $settings, $session, $path;
                 add({ label: 'Annual heat demand', heading: 'Explained' }, s.heat);
                 add({ label: 'Defrost' }, s.defrost);
                 add({ label: 'Typical of a ' + this.peer_explain_model_name,
-                      sub: others ? 'steady running of the other ' + others + ', ' + s.model_level.toFixed(3) + ' of the datasheet' + (others < 5 ? ' (few systems, so kept close to the fleet)' : '')
-                                  : 'no other systems of this make, model and size' }, s.model);
-                add({ label: 'Shows up in steady running', heading: 'Not explained', color: '#8a8a8a', hatch: 45,
-                      sub: 'this system ' + s.level.toFixed(3) + ' of the datasheet, against ' + s.model_level.toFixed(3) + ' typical' }, s.steady);
-                add({ label: 'Shows up in the rest of the running', color: '#b0b0b0', hatch: -45,
-                      sub: 'cycling, hot water, low load, standby, metering' }, s.rest);
+                      sub: others ? 'the other ' + others + ' run at ' + s.model_level.toFixed(3) + ' of the datasheet' + (others < 5 ? ' (few, so pulled towards the fleet)' : '')
+                                  : 'no others of this make, model and size' }, s.model);
+                add({ label: 'In steady running', heading: 'Not explained', color: '#8a8a8a', hatch: 45,
+                      sub: s.level.toFixed(3) + ' of the datasheet, against ' + s.model_level.toFixed(3) + ' typical' }, s.steady);
+                add({ label: 'In the rest of the running', color: '#b0b0b0', hatch: -45,
+                      sub: 'cycling, hot water, low load, standby' }, s.rest);
                 bars.push({ label: 'Measured ' + this.cop_label, total: true, value: s.cop, color: '#e41a1c', text: s.cop.toFixed(2) });
                 let vals = [];
                 bars.forEach(b => { vals.push(b.value); if (b.from != null) vals.push(b.from); });
@@ -1415,13 +1408,12 @@ global $settings, $session, $path;
                 let pct = x => Math.round(100 * x) + '%';
                 let sg = x => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(2);
                 let explained = s.heat + s.defrost + s.model;
-                let txt = 'Across these ' + r.n + ' systems, flow − outside temperature explains <b>' + pct(step('dT').r2) + '</b> of the spread in ' + this.cop_label +
-                    ', and with annual heat, defrost and make, model and size <b>' + pct(step('model_level').r2) + '</b>. ' +
-                    'Each system\'s own steady running takes the fit to ' + pct(step('level').r2) + ', so much of the rest shows up in steady running, though that doesn\'t say why. ';
-                txt += 'This system is <b>' + sg(s.gap) + '</b> from the flow − outside line. We can explain <b>' + sg(explained) + '</b> of that';
+                let txt = 'Flow − outside explains <b>' + pct(step('dT').r2) + '</b> of the spread in ' + this.cop_label +
+                    ' across ' + r.n + ' systems; with heat demand, defrost and model <b>' + pct(step('model_level').r2) + '</b>, and with each system\'s steady running ' + pct(step('level').r2) + '. ';
+                txt += 'This system is <b>' + sg(s.gap) + '</b> from the line: <b>' + sg(explained) + '</b> explained';
                 if (s.explained_share != null && s.explained_share > 0 && s.explained_share <= 1) txt += ' (about ' + pct(s.explained_share) + ')';
-                txt += ', leaving <b>' + sg(s.unexplained) + '</b> not explained: ' + sg(s.steady) + ' shows up in its steady running and ' + sg(s.rest) + ' in the rest of its running. ';
-                if (s.unexplained_rank != null) txt += 'The part not explained is larger than for ' + Math.round(s.unexplained_rank) + '% of the other systems.';
+                txt += ', <b>' + sg(s.unexplained) + '</b> not (' + sg(s.steady) + ' in steady running, ' + sg(s.rest) + ' elsewhere)';
+                txt += s.unexplained_rank != null ? ', a larger unexplained part than ' + Math.round(s.unexplained_rank) + '% of systems.' : '.';
                 return txt;
             },
             // Show SPF rather than COP when viewing a period long enough to span a full season
