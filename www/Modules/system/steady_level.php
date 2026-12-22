@@ -46,8 +46,8 @@ class SteadyLevel
     }
 
     // Levels for the given systems: array(id => nominal kW), episodes starting
-    // at or after $start (null for all). Returns array(id => array(level, hours)),
-    // with only the systems that reach MIN_HOURS.
+    // at or after $start (null for all). Returns array(id => array(level, hours))
+    // for the systems with any qualifying episodes; level is null below MIN_HOURS.
     public static function levels($mysqli, $qnom_by_id, $start = null)
     {
         if (!count($qnom_by_id)) return array();
@@ -76,8 +76,8 @@ class SteadyLevel
 
         $levels = array();
         foreach ($sums as $id => $s) {
-            if ($s[2] < self::MIN_HOURS || $s[1] <= 0) continue;
-            $levels[$id] = array($s[0] / $s[1], $s[2]);
+            $ok = $s[2] >= self::MIN_HOURS && $s[1] > 0;
+            $levels[$id] = array($ok ? $s[0] / $s[1] : null, $s[2]);
         }
         return $levels;
     }

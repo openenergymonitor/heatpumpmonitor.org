@@ -467,34 +467,58 @@ function peer_explain(peer_rows, self_id) {
     var level_median = peer_add_model_level(rows);
     var self = null;
     rows.forEach(function (f) { if (f.id == self_id) self = f; });
+
+    // A system with no steady running level of its own (its flow temperature
+    // seldom settles for long enough) isn't in the fits, but the first four
+    // steps don't need its level: its gaps come from the same fits, with its
+    // model's typical level from the systems that have one
+    var outside = null;
+    if (!self) {
+        var own = peer_complete(peer_rows.filter(function (f) { return f.id == self_id; }), ['dT', 'ln_heat', 'defrost'])[0];
+        if (own) {
+            var k = peer_group_key(own, true), sum = 0, n = 0;
+            rows.forEach(function (f) { if (peer_group_key(f, true) == k) { sum += f.level - level_median; n++; } });
+            own.model_others = n;
+            own.model_level = level_median + sum / (n + PEER_MODEL_SHRINK);
+            own.level = null;
+            outside = own;
+        }
+    }
+
     var steps = [];
     for (var i = 0; i < PEER_EXPLAIN_STEPS.length; i++) {
         var st = PEER_EXPLAIN_STEPS[i];
         var fit = peer_fit(rows, st.terms);
         if (!fit) return null;
-        steps.push({ key: st.key, label: st.label, explains: st.explains, r2: fit.r2, within90: fit.within90, gap: self ? self.residual : null });
+        var gap = self ? self.residual : null;
+        if (outside && st.terms.indexOf('level') < 0) gap = outside.cop - peer_dot(fit.coef, peer_row_vector(outside, st.terms));
+        steps.push({ key: st.key, label: st.label, explains: st.explains, r2: fit.r2, within90: fit.within90, gap: gap });
         rows.forEach(function (f) { f['residual_' + st.key] = f.residual; });
     }
     var result = { n: rows.length, steps: steps, rows: rows, level_median: level_median, self: null };
-    if (self) {
-        var gap = function (key) { for (var k = 0; k < steps.length; k++) if (steps[k].key == key) return steps[k].gap; };
-        var unexplained = gap('model_level');
+    var me = self || outside;
+    if (me) {
+        var g = function (key) { for (var k = 0; k < steps.length; k++) if (steps[k].key == key) return steps[k].gap; };
+        var unexplained = g('model_level');
         var others_smaller = rows.filter(function (f) { return f.id != self_id && Math.abs(f.residual_model_level) < Math.abs(unexplained); }).length;
+        var others = rows.length - (self ? 1 : 0);
         result.self = {
-            cop: self.cop,
-            expected: self.cop - gap('dT'),
-            gap: gap('dT'),
-            heat: gap('dT') - gap('ln_heat'),
-            defrost: gap('ln_heat') - gap('defrost'),
-            model: gap('defrost') - gap('model_level'),
-            steady: gap('model_level') - gap('level'),
-            rest: gap('level'),
+            cop: me.cop,
+            expected: me.cop - g('dT'),
+            gap: g('dT'),
+            heat: g('dT') - g('ln_heat'),
+            defrost: g('ln_heat') - g('defrost'),
+            model: g('defrost') - g('model_level'),
+            // Without a level of its own the part not explained can't be split
+            has_level: !!self,
+            steady: self ? g('model_level') - g('level') : null,
+            rest: self ? g('level') : null,
             unexplained: unexplained,
-            explained_share: Math.abs(gap('dT')) > 0.02 ? 1 - unexplained / gap('dT') : null,
-            unexplained_rank: rows.length > 1 ? 100 * others_smaller / (rows.length - 1) : null,
-            level: self.level,
-            model_level: self.model_level,
-            model_others: self.model_others
+            explained_share: Math.abs(g('dT')) > 0.02 ? 1 - unexplained / g('dT') : null,
+            unexplained_rank: others > 0 ? 100 * others_smaller / others : null,
+            level: me.level,
+            model_level: me.model_level,
+            model_others: me.model_others
         };
     }
     return result;

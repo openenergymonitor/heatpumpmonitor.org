@@ -366,7 +366,7 @@ global $settings, $session, $path;
                     <template v-if="peer_explain_result">
                         <p class="mb-2">
                             Each step adds one factor to the fit. The first four are explanations, based on linear regression and the typical
-                            level of matching models. The last two parts are the remaining gap, which we can't yet explain.
+                            level of matching models. The rest is the remaining gap, which we can't yet explain.
                         </p>
                         <table class="table table-sm mb-3" style="text-align:center; font-size:14px">
                             <tr>
@@ -415,6 +415,10 @@ global $settings, $session, $path;
                             </p>
                         </template>
                         <p class="mb-2" v-else style="font-size:14px; color:#666">{{ peer_level_missing || 'This system is not one of the fitted systems.' }}</p>
+                        <p class="mb-2" v-if="peer_explain_result.self && !peer_explain_result.self.has_level" style="font-size:14px; color:#666">
+                            This system has no steady running figure of its own (see part 2), so it isn't one of the fitted systems:
+                            its gaps are worked out from their fits, and the part not explained can't be split between steady running and the rest.
+                        </p>
                         <p class="mb-0" style="font-size:14px; color:#666">
                             <b>In steady running:</b> the unit itself or how it's installed.
                             <b>In the rest of the running:</b> cycling, hot water, running below minimum speed, standby, and anything the fits miss.
@@ -1333,7 +1337,13 @@ global $settings, $session, $path;
             peer_level_missing() {
                 if (!this.peer_self_row) return 'Not in the fitted group' + (this.peer_self_excluded.length ? ' (' + this.peer_self_excluded.join('; ') + ')' : '') + '.';
                 let r = this.peer_self_row;
-                if (r.level == null) return 'Fewer than 20 hours of steady space heating at 30–70 rps within the datasheet\'s range, so no steady running figure.';
+                if (r.level == null) {
+                    let h = r.level_hours || 0;
+                    let found = h < 0.05 ? 'none' : (h < 1 ? 'under an hour' : (h < 1.5 ? 'about an hour' : 'about ' + Math.round(h) + ' hours'));
+                    return 'No steady running figure: this needs 20 hours of steady space heating within the datasheet\'s range, ' +
+                        'where flow temperature holds within about 0.05 °C for at least 10 minutes, and we found ' + found + ' over the ' + this.peer_period_label + '. ' +
+                        'Some heat pumps adjust all the time and seldom settle like that.';
+                }
                 if (r.defrost == null) return 'No defrost figure for this period.';
                 return '';
             },
@@ -1396,10 +1406,15 @@ global $settings, $session, $path;
                 add({ label: 'Typical of a ' + this.peer_explain_model_name,
                       sub: others ? 'the other ' + others + ' run at ' + s.model_level.toFixed(3) + ' of the datasheet' + (others < 5 ? ' (few, so pulled towards the fleet)' : '')
                                   : 'no others of this make, model and size' }, s.model);
-                add({ label: 'In steady running', heading: 'Not explained', color: '#8a8a8a', hatch: 45,
-                      sub: s.level.toFixed(3) + ' of the datasheet, against ' + s.model_level.toFixed(3) + ' typical' }, s.steady);
-                add({ label: 'In the rest of the running', color: '#b0b0b0', hatch: -45,
-                      sub: 'cycling, hot water, low load, standby' }, s.rest);
+                if (s.has_level) {
+                    add({ label: 'In steady running', heading: 'Not explained', color: '#8a8a8a', hatch: 45,
+                          sub: s.level.toFixed(3) + ' of the datasheet, against ' + s.model_level.toFixed(3) + ' typical' }, s.steady);
+                    add({ label: 'In the rest of the running', color: '#b0b0b0', hatch: -45,
+                          sub: 'cycling, hot water, low load, standby' }, s.rest);
+                } else {
+                    add({ label: 'Not explained', heading: 'Not explained', color: '#8a8a8a', hatch: 45,
+                          sub: 'no steady running figure, so it can\'t be split' }, s.unexplained);
+                }
                 bars.push({ label: 'Measured ' + this.cop_label, total: true, value: s.cop, color: '#e41a1c', text: s.cop.toFixed(2) });
                 let vals = [];
                 bars.forEach(b => { vals.push(b.value); if (b.from != null) vals.push(b.from); });
@@ -1420,7 +1435,7 @@ global $settings, $session, $path;
                     ' across ' + r.n + ' systems; with heat demand, defrost and model <b>' + pct(step('model_level').r2) + '</b>, and with each system\'s steady running ' + pct(step('level').r2) + '. ';
                 txt += 'This system is <b>' + sg(s.gap) + '</b> from the line: <b>' + sg(explained) + '</b> explained';
                 if (s.explained_share != null && s.explained_share > 0 && s.explained_share <= 1) txt += ' (about ' + pct(s.explained_share) + ')';
-                txt += ', <b>' + sg(s.unexplained) + '</b> not (' + sg(s.steady) + ' in steady running, ' + sg(s.rest) + ' elsewhere)';
+                txt += ', <b>' + sg(s.unexplained) + '</b> not' + (s.has_level ? ' (' + sg(s.steady) + ' in steady running, ' + sg(s.rest) + ' elsewhere)' : '');
                 txt += s.unexplained_rank != null ? ', a larger unexplained part than ' + Math.round(s.unexplained_rank) + '% of systems.' : '.';
                 return txt;
             },

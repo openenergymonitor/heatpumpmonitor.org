@@ -879,7 +879,7 @@ class SystemStats
         if (!isset(self::PEER_MIN_DAYS[$period])) return false;
         $min_days = self::PEER_MIN_DAYS[$period];
 
-        $cache_key = "hpmon:peer_group:v4:$period";
+        $cache_key = "hpmon:peer_group:v5:$period";
         if ($this->redis) {
             $cached = $this->redis->get($cache_key);
             if ($cached) {
@@ -933,15 +933,15 @@ class SystemStats
             $level = isset($levels[(int) $s->id]) ? $levels[(int) $s->id] : null;
             $rows[] = array(
                 (int) $s->id,
-                round((float) $s->combined_cop, 3),
+                round((float) $s->combined_cop, 4),
                 round((float) $s->weighted_flowT_minus_outsideT, 2),
                 round((float) $s->combined_heat_kwh, 1),
                 round(max((float) $s->combined_cooling_kwh - max((float) $s->cooling_heat_kwh, 0), 0), 1),
                 round($days, 1),
                 $s->hp_output . " kW " . $s->hp_model . ", " . $s->location,
                 $s->weighted_prc_carnot > 0 ? round((float) $s->weighted_prc_carnot, 1) : null,
-                $level ? round($level[0], 4) : null,
-                $level ? round($level[1]) : null,
+                $level && $level[0] !== null ? round($level[0], 4) : null,
+                $level ? round($level[1], 1) : 0,
                 (string) $s->hp_manufacturer,
                 (string) $s->hp_model,
                 (float) $s->hp_output
