@@ -385,23 +385,21 @@ global $settings, $session, $path;
 
                         <template v-if="peer_explain_result.self">
                             <div class="mb-2" style="font-weight:600">This system's {{ cop_label }}, step by step</div>
-                            <div class="mb-3">
-                                <!-- Dashed connectors carry each running total from one bar to the next -->
+                            <div class="mb-3" ref="peer_wf" style="position:relative">
+                                <!-- Dotted connectors carry each running total from one bar to the next. Each is
+                                     one element, placed by layout_peer_wf, so the dots stay evenly spaced -->
+                                <div v-for="l in peer_wf_lines" :style="{position:'absolute', left:l.x + 'px', top:l.y + 'px', height:l.h + 'px', borderLeft:'2px dotted #555', marginLeft:'-1px', pointerEvents:'none'}"></div>
                                 <template v-for="(b, i) in peer_waterfall.bars">
                                 <div v-if="b.heading" class="d-flex" style="font-size:12px; color:#666; text-transform:uppercase; letter-spacing:0.04em">
                                     <div style="width:40%; min-width:180px; padding-top:8px">{{ b.heading }}</div>
-                                    <div style="flex:1; position:relative; border-left:1px solid #ddd">
-                                        <div :style="{position:'absolute', left:b.from + '%', top:0, bottom:0, borderLeft:'1px dashed #999'}"></div>
-                                    </div>
+                                    <div style="flex:1; border-left:1px solid #ddd"></div>
                                     <div style="width:70px"></div>
                                 </div>
                                 <div class="d-flex align-items-center" style="font-size:14px; min-height:28px">
                                     <div style="width:40%; min-width:180px; padding-right:10px" :style="b.total ? 'font-weight:600' : ''">{{ b.label }}<div v-if="b.sub" style="font-size:12px; color:#777; line-height:1.2">{{ b.sub }}</div></div>
-                                    <div style="flex:1; position:relative; align-self:stretch; min-height:28px; border-left:1px solid #ddd">
-                                        <div v-if="i > 0" :style="{position:'absolute', left:(b.total ? b.to : b.from) + '%', top:0, height:'50%', borderLeft:'1px dashed #999'}"></div>
-                                        <div v-if="i < peer_waterfall.bars.length - 1" :style="{position:'absolute', left:b.to + '%', top:'50%', bottom:0, borderLeft:'1px dashed #999'}"></div>
-                                        <div v-if="b.total" :style="{position:'absolute', left:'calc(' + b.to + '% - 6px)', top:'calc(50% - 6px)', width:'12px', height:'12px', borderRadius:'50%', background:b.color}"></div>
-                                        <div v-else :style="{position:'absolute', left:Math.min(b.from, b.to) + '%', width:Math.max(Math.abs(b.to - b.from), 0.4) + '%', top:'calc(50% - 7px)', height:'14px', background:b.color, borderRadius:'2px', backgroundImage:b.hatch ? 'repeating-linear-gradient(' + b.hatch + 'deg, rgba(255,255,255,0.65) 0 3px, transparent 3px 6px)' : 'none'}"></div>
+                                    <div class="peer-wf-track" style="flex:1; position:relative; align-self:stretch; min-height:28px; border-left:1px solid #ddd">
+                                        <div v-if="b.total" :style="{position:'absolute', zIndex:1, left:'calc(' + b.to + '% - 6px)', top:'calc(50% - 6px)', width:'12px', height:'12px', borderRadius:'50%', background:b.color}"></div>
+                                        <div v-else :style="{position:'absolute', zIndex:1, left:Math.min(b.from, b.to) + '%', width:Math.max(Math.abs(b.to - b.from), 0.4) + '%', top:'calc(50% - 7px)', height:'14px', background:b.color, borderRadius:'2px', backgroundImage:b.hatch ? 'repeating-linear-gradient(' + b.hatch + 'deg, rgba(255,255,255,0.65) 0 3px, transparent 3px 6px)' : 'none'}"></div>
                                     </div>
                                     <div style="width:70px; text-align:right" :style="{color: b.total ? '#222' : (b.hatch ? '#555' : b.color), fontWeight: b.total ? 600 : 400}">{{ b.text }}</div>
                                 </div>
@@ -1135,6 +1133,7 @@ global $settings, $session, $path;
             peer_data: {},
             peer_model: 'dT',
             peer_level_group: null,
+            peer_wf_lines: [],
             peer_models: PEER_MODELS,
             peer_model_names: {
                 dT: 'Flow − outside',
@@ -1510,6 +1509,13 @@ global $settings, $session, $path;
                 return value.toFixed(decimals);
             }
         },
+        mounted: function() {
+            window.addEventListener('resize', () => this.layout_peer_wf());
+        },
+        // The waterfall's connectors depend on the rendered row positions
+        updated: function() {
+            this.layout_peer_wf();
+        },
         watch: {
             // Redraw the comparison chart when the period, fit or this system's stats change
             peer_result: function() {
@@ -1523,6 +1529,22 @@ global $settings, $session, $path;
             }
         },
         methods: {
+            // One connector per step, from the centre of a bar's row to the centre of the next,
+            // at the running total between them. Only sets the data when it changes, as
+            // setting it triggers another update
+            layout_peer_wf: function() {
+                let el = this.$refs.peer_wf, wf = this.peer_waterfall, lines = [];
+                if (el && wf) {
+                    let base = el.getBoundingClientRect();
+                    let tracks = el.querySelectorAll('.peer-wf-track');
+                    for (let i = 0; i + 1 < tracks.length && i + 1 < wf.bars.length; i++) {
+                        let a = tracks[i].getBoundingClientRect(), b = tracks[i + 1].getBoundingClientRect();
+                        let y1 = a.top + a.height / 2 - base.top, y2 = b.top + b.height / 2 - base.top;
+                        lines.push({ x: Math.round(a.left - base.left + a.width * wf.bars[i].to / 100), y: Math.round(y1), h: Math.round(y2 - y1) });
+                    }
+                }
+                if (JSON.stringify(lines) != JSON.stringify(this.peer_wf_lines)) this.peer_wf_lines = lines;
+            },
             toggle_peers: function() {
                 this.peers_expanded = !this.peers_expanded;
                 if (this.peers_expanded) this.load_peers();
