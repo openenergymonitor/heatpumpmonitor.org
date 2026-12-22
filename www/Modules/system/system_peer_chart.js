@@ -417,7 +417,7 @@ function draw_peer_chart(canvas, result, opts) {
 //
 // The level is measured with the same meters as the SPF, so it doesn't
 // explain a gap so much as show where it is. The steps separate the two:
-//   explained: flow − outside, annual heat, defrost, and the typical level of
+//   explained: flow − outside, standby, annual heat, defrost, and the typical level of
 //     the other systems of the same make, model and size (model_level);
 //   not explained, but shows up in steady running: this system's own level
 //     beyond its model's typical level;
@@ -428,12 +428,18 @@ function draw_peer_chart(canvas, result, opts) {
 
 var PEER_MODEL_SHRINK = 3;
 
+// Standby (electricity used while the compressor is off, as % of all
+// electricity) comes straight after flow − outside: it's a direct cost, and
+// part of the annual heat effect works through it, so put after annual heat
+// it would show only what annual heat leaves.
+
 var PEER_EXPLAIN_STEPS = [
     { key: 'dT', label: 'Flow − outside temperature', terms: ['dT'], explains: true },
-    { key: 'ln_heat', label: 'Annual heat demand', terms: ['dT', 'ln_heat'], explains: true },
-    { key: 'defrost', label: 'Defrost', terms: ['dT', 'ln_heat', 'defrost'], explains: true },
-    { key: 'model_level', label: 'Make, model and size', terms: ['dT', 'ln_heat', 'defrost', 'model_level'], explains: true },
-    { key: 'level', label: 'This system\'s own steady running', terms: ['dT', 'ln_heat', 'defrost', 'model_level', 'level'], explains: false }
+    { key: 'standby', label: 'Standby', terms: ['dT', 'standby'], explains: true },
+    { key: 'ln_heat', label: 'Annual heat demand', terms: ['dT', 'standby', 'ln_heat'], explains: true },
+    { key: 'defrost', label: 'Defrost', terms: ['dT', 'standby', 'ln_heat', 'defrost'], explains: true },
+    { key: 'model_level', label: 'Make, model and size', terms: ['dT', 'standby', 'ln_heat', 'defrost', 'model_level'], explains: true },
+    { key: 'level', label: 'This system\'s own steady running', terms: ['dT', 'standby', 'ln_heat', 'defrost', 'model_level', 'level'], explains: false }
 ];
 
 function peer_complete(rows, terms) {
@@ -462,7 +468,7 @@ function peer_add_model_level(rows) {
 }
 
 function peer_explain(peer_rows, self_id) {
-    var rows = peer_complete(peer_rows, ['dT', 'ln_heat', 'defrost', 'level']);
+    var rows = peer_complete(peer_rows, ['dT', 'standby', 'ln_heat', 'defrost', 'level']);
     if (rows.length < 20) return null;
     var level_median = peer_add_model_level(rows);
     var self = null;
@@ -474,7 +480,7 @@ function peer_explain(peer_rows, self_id) {
     // model's typical level from the systems that have one
     var outside = null;
     if (!self) {
-        var own = peer_complete(peer_rows.filter(function (f) { return f.id == self_id; }), ['dT', 'ln_heat', 'defrost'])[0];
+        var own = peer_complete(peer_rows.filter(function (f) { return f.id == self_id; }), ['dT', 'standby', 'ln_heat', 'defrost'])[0];
         if (own) {
             var k = peer_group_key(own, true), sum = 0, n = 0;
             rows.forEach(function (f) { if (peer_group_key(f, true) == k) { sum += f.level - level_median; n++; } });
@@ -506,7 +512,9 @@ function peer_explain(peer_rows, self_id) {
             cop: me.cop,
             expected: me.cop - g('dT'),
             gap: g('dT'),
-            heat: g('dT') - g('ln_heat'),
+            standby: g('dT') - g('standby'),
+            standby_share: me.standby,
+            heat: g('standby') - g('ln_heat'),
             defrost: g('ln_heat') - g('defrost'),
             model: g('defrost') - g('model_level'),
             // Without a level of its own the part not explained can't be split

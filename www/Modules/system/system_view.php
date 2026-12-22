@@ -365,7 +365,7 @@ global $settings, $session, $path;
                     <h6 class="mb-1" style="font-weight:600">3. How much can we explain?</h6>
                     <template v-if="peer_explain_result">
                         <p class="mb-2">
-                            Each step adds one factor to the fit. The first four are explanations, based on linear regression and the typical
+                            Each step adds one factor to the fit. The first five are explanations, based on linear regression and the typical
                             level of matching models. The rest is the remaining gap, which we can't yet explain.
                         </p>
                         <table class="table table-sm mb-3" style="text-align:center; font-size:14px">
@@ -421,7 +421,7 @@ global $settings, $session, $path;
                         </p>
                         <p class="mb-0" style="font-size:14px; color:#666">
                             <b>In steady running:</b> the unit itself or how it's installed.
-                            <b>In the rest of the running:</b> cycling, hot water, running below minimum speed, standby, and anything the fits miss.
+                            <b>In the rest of the running:</b> cycling, hot water, running below minimum speed, and anything the fits miss.
                             <b>Metering, in both:</b> on a correctly installed system we expect the measured {{ cop_label }} to be accurate to about ±0.10,
                             but it could be more: the meter standard allows up to about ±0.29, and glycol, a very small flow − return difference
                             or a poor sensor install can add error. A heat meter reading a few percent low looks the same as a heat pump running below its datasheet.
@@ -1345,6 +1345,7 @@ global $settings, $session, $path;
                         'Some heat pumps adjust all the time and seldom settle like that.';
                 }
                 if (r.defrost == null) return 'No defrost figure for this period.';
+                if (r.standby == null) return 'No standby figure for this period.';
                 return '';
             },
             // Highlight groups: all, same make and model, same make, model and size
@@ -1401,7 +1402,9 @@ global $settings, $session, $path;
                 let add = (b, value) => { b.from = v; b.value = v + value; b.text = Math.abs(value) < 0.005 ? '0.00' : fmt(value); if (!b.color) b.color = Math.abs(value) < 0.005 ? '#999' : (value >= 0 ? pos : neg); bars.push(b); v += value; };
                 let others = s.model_others;
                 bars.push({ label: 'Expected from flow − outside temperature', total: true, value: v, color: '#1f77b4', text: v.toFixed(2) });
-                add({ label: 'Annual heat demand', heading: 'Explained' }, s.heat);
+                add({ label: 'Standby', heading: 'Explained',
+                      sub: s.standby_share.toFixed(1) + '% of electricity used with the compressor off' }, s.standby);
+                add({ label: 'Annual heat demand' }, s.heat);
                 add({ label: 'Defrost' }, s.defrost);
                 add({ label: 'Typical of a ' + this.peer_explain_model_name,
                       sub: others ? 'the other ' + others + ' run at ' + s.model_level.toFixed(3) + ' of the datasheet' + (others < 5 ? ' (few, so pulled towards the fleet)' : '')
@@ -1410,7 +1413,7 @@ global $settings, $session, $path;
                     add({ label: 'In steady running', heading: 'Not explained', color: '#8a8a8a', hatch: 45,
                           sub: s.level.toFixed(3) + ' of the datasheet, against ' + s.model_level.toFixed(3) + ' typical' }, s.steady);
                     add({ label: 'In the rest of the running', color: '#b0b0b0', hatch: -45,
-                          sub: 'cycling, hot water, low load, standby' }, s.rest);
+                          sub: 'cycling, hot water, low load' }, s.rest);
                 } else {
                     add({ label: 'Not explained', heading: 'Not explained', color: '#8a8a8a', hatch: 45,
                           sub: 'no steady running figure, so it can\'t be split' }, s.unexplained);
@@ -1430,9 +1433,9 @@ global $settings, $session, $path;
                 let step = key => r.steps.find(x => x.key == key);
                 let pct = x => Math.round(100 * x) + '%';
                 let sg = x => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(2);
-                let explained = s.heat + s.defrost + s.model;
+                let explained = s.standby + s.heat + s.defrost + s.model;
                 let txt = 'Flow − outside explains <b>' + pct(step('dT').r2) + '</b> of the spread in ' + this.cop_label +
-                    ' across ' + r.n + ' systems; with heat demand, defrost and model <b>' + pct(step('model_level').r2) + '</b>, and with each system\'s steady running ' + pct(step('level').r2) + '. ';
+                    ' across ' + r.n + ' systems; with standby, heat demand, defrost and model <b>' + pct(step('model_level').r2) + '</b>, and with each system\'s steady running ' + pct(step('level').r2) + '. ';
                 txt += 'This system is <b>' + sg(s.gap) + '</b> from the line: <b>' + sg(explained) + '</b> explained';
                 if (s.explained_share != null && s.explained_share > 0 && s.explained_share <= 1) txt += ' (about ' + pct(s.explained_share) + ')';
                 txt += ', <b>' + sg(s.unexplained) + '</b> not' + (s.has_level ? ' (' + sg(s.steady) + ' in steady running, ' + sg(s.rest) + ' elsewhere)' : '');
@@ -1584,6 +1587,7 @@ global $settings, $session, $path;
                             f.make = r[10];
                             f.model = r[11];
                             f.kw = r[12];
+                            f.standby = r[13] != null ? r[13] : null;
                             return Object.freeze(f);
                         });
                         this.$set(this.peer_data, period, Object.freeze({ min_days: d.min_days, rows: rows }));

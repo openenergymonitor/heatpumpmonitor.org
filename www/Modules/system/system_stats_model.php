@@ -874,12 +874,23 @@ class SystemStats
     // system_peer_chart.js.
     const PEER_MAX_COOLING_SHARE = 0.02;
 
+    // Electricity used while the compressor isn't running, as % of all
+    // electricity: controls, pumps, crankcase heaters. Null if the figures
+    // don't allow it.
+    private static function standby_share($s)
+    {
+        $elec = (float) $s->combined_elec_kwh;
+        $running = (float) $s->running_elec_kwh;
+        if (!($elec > 0) || !($running > 0) || $running > $elec * 1.001) return null;
+        return round(100 * max($elec - $running, 0) / $elec, 2);
+    }
+
     public function peer_group($period)
     {
         if (!isset(self::PEER_MIN_DAYS[$period])) return false;
         $min_days = self::PEER_MIN_DAYS[$period];
 
-        $cache_key = "hpmon:peer_group:v5:$period";
+        $cache_key = "hpmon:peer_group:v6:$period";
         if ($this->redis) {
             $cached = $this->redis->get($cache_key);
             if ($cached) {
@@ -897,7 +908,7 @@ class SystemStats
             ),
             'meta_fields' => array('location', 'hp_manufacturer', 'hp_model', 'hp_output'),
             'stats_fields' => array(
-                'combined_cop', 'combined_data_length', 'combined_heat_kwh', 'combined_elec_kwh',
+                'combined_cop', 'combined_data_length', 'combined_heat_kwh', 'combined_elec_kwh', 'running_elec_kwh',
                 'combined_cooling_kwh', 'immersion_kwh', 'cooling_heat_kwh', 'weighted_flowT_minus_outsideT',
                 'weighted_prc_carnot'
             ),
@@ -926,7 +937,7 @@ class SystemStats
 
         // One row per system: [id, cop, flowT - outsideT, heat kWh, defrost kWh (negative heat
         // less cooling), days, label, % Carnot,
-        // steady level, steady hours, make, model, kW]
+        // steady level, steady hours, make, model, kW, standby as % of electricity]
         $rows = array();
         foreach ($kept as $s) {
             $days = $s->combined_data_length / 86400;
@@ -944,7 +955,8 @@ class SystemStats
                 $level ? round($level[1], 1) : 0,
                 (string) $s->hp_manufacturer,
                 (string) $s->hp_model,
-                (float) $s->hp_output
+                (float) $s->hp_output,
+                self::standby_share($s)
             );
         }
 
