@@ -233,7 +233,7 @@ global $settings, $session, $path;
                 <h6 class="mb-1" style="font-weight:600">1. Operating conditions</h6>
                 <p class="mb-2">
                     {{ cop_label }} against heat-weighted flow minus outside temperature, {{ peer_period_label }}, for public MID-metered air source systems
-                    (H4 boundary, no cooling<span v-if="peer_group">, at least {{ peer_group.min_days }} days of data</span>).
+                    (H4 boundary, cooling no more than 2% of heat output<span v-if="peer_group">, at least {{ peer_group.min_days }} days of data</span>).
                 </p>
                 <div class="d-flex align-items-center flex-wrap gap-2 mb-2">
                     <span style="font-size:14px; color:#666">Line fitted to:</span>
@@ -1262,10 +1262,13 @@ global $settings, $session, $path;
             peer_self_features() {
                 let s = this.current_stats;
                 if (!s || !(s.combined_cop > 0) || !(s.weighted_flowT_minus_outsideT > 0)) return null;
+                // Combined cooling kWh is all negative heat: defrost plus any cooling
+                let cooling = s.cooling_heat_kwh > 0 ? s.cooling_heat_kwh : 0;
+                let defrost = s.combined_cooling_kwh != null ? Math.max(s.combined_cooling_kwh - cooling, 0) : null;
                 let f = peer_features(s.combined_cop, s.weighted_flowT_minus_outsideT, s.combined_heat_kwh,
-                    s.combined_cooling_kwh, s.combined_data_length / 86400);
-                // With cooling, combined cooling kWh isn't only defrost
-                if (s.cooling_heat_kwh > 1) f.defrost = null;
+                    defrost, s.combined_data_length / 86400);
+                // With more cooling the defrost figure isn't comparable
+                if (cooling > PEER_MAX_COOLING_SHARE * s.combined_heat_kwh) f.defrost = null;
                 f.id = this.system.id;
                 if (s.weighted_prc_carnot > 0) f.prc_carnot = s.weighted_prc_carnot;
                 return f;
@@ -1280,7 +1283,7 @@ global $settings, $session, $path;
                 if (!sys.mid_metering) reasons.push('not MID metered');
                 if (sys.metering_boundary_code != 4) reasons.push(sys.metering_boundary_code ? 'H' + sys.metering_boundary_code + ' metering boundary' : 'no metering boundary set');
                 if (sys.data_flag) reasons.push('data issue flag');
-                if (s && s.cooling_heat_kwh > 1) reasons.push('includes cooling');
+                if (s && s.cooling_heat_kwh > PEER_MAX_COOLING_SHARE * s.combined_heat_kwh) reasons.push('cooling more than ' + Math.round(100 * PEER_MAX_COOLING_SHARE) + '% of heat output');
                 if (s && s.combined_data_length / 86400 < group.min_days) reasons.push('fewer than ' + group.min_days + ' days of data');
                 if (!reasons.length && !group.rows.some(r => r.id == sys.id)) reasons.push('missing figures for this period');
                 return reasons;

@@ -857,7 +857,8 @@ class SystemStats
 
     // Comparison group for the system page's "Compared with other systems"
     // chart: public, published, MID-metered, boundary H4 air source systems
-    // with no cooling and no data flag, as on the system list chart. Returns
+    // with no data flag, as on the system list chart, and cooling at most
+    // PEER_MAX_COOLING_SHARE of heat output. Returns
     // only the fields the chart needs. Cached in redis until 7am, shortly
     // after the nightly stats update.
     //
@@ -866,13 +867,19 @@ class SystemStats
     // from the steady episodes in the same window, and the make, model and
     // size for grouping like-for-like machines.
     const PEER_MIN_DAYS = array('last7' => 5, 'last30' => 24, 'last90' => 72, 'last365' => 330, 'all' => 330);
+    // Many systems run a little cooling (a few hot days, or a test). Up to 2%
+    // of heat output it barely moves COP or annual heat, and as combined
+    // cooling kWh counts all negative heat, cooling included, defrost is that
+    // less the cooling delivered. Matches PEER_MAX_COOLING_SHARE in
+    // system_peer_chart.js.
+    const PEER_MAX_COOLING_SHARE = 0.02;
 
     public function peer_group($period)
     {
         if (!isset(self::PEER_MIN_DAYS[$period])) return false;
         $min_days = self::PEER_MIN_DAYS[$period];
 
-        $cache_key = "hpmon:peer_group:v3:$period";
+        $cache_key = "hpmon:peer_group:v4:$period";
         if ($this->redis) {
             $cached = $this->redis->get($cache_key);
             if ($cached) {
@@ -901,7 +908,7 @@ class SystemStats
         foreach ($systems as $s) {
             if (!($s->combined_cop > 0) || !($s->combined_heat_kwh > 0)) continue;
             if ($s->weighted_flowT_minus_outsideT === null || !($s->weighted_flowT_minus_outsideT > 0)) continue;
-            if ($s->cooling_heat_kwh > 1) continue;
+            if ($s->cooling_heat_kwh > self::PEER_MAX_COOLING_SHARE * $s->combined_heat_kwh) continue;
             if ($s->combined_data_length / 86400 < $min_days) continue;
             $kept[] = $s;
         }
@@ -917,7 +924,8 @@ class SystemStats
             $levels = SteadyLevel::levels($this->mysqli, $qnom, $period == 'last365' ? time() - 365 * 86400 : null);
         }
 
-        // One row per system: [id, cop, flowT - outsideT, heat kWh, defrost kWh, days, label, % Carnot,
+        // One row per system: [id, cop, flowT - outsideT, heat kWh, defrost kWh (negative heat
+        // less cooling), days, label, % Carnot,
         // steady level, steady hours, make, model, kW]
         $rows = array();
         foreach ($kept as $s) {
@@ -928,7 +936,7 @@ class SystemStats
                 round((float) $s->combined_cop, 3),
                 round((float) $s->weighted_flowT_minus_outsideT, 2),
                 round((float) $s->combined_heat_kwh, 1),
-                round((float) $s->combined_cooling_kwh, 1),
+                round(max((float) $s->combined_cooling_kwh - max((float) $s->cooling_heat_kwh, 0), 0), 1),
                 round($days, 1),
                 $s->hp_output . " kW " . $s->hp_model . ", " . $s->location,
                 $s->weighted_prc_carnot > 0 ? round((float) $s->weighted_prc_carnot, 1) : null,

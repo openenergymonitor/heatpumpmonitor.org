@@ -52,6 +52,10 @@ var peer_chart = null;
 
 // Features from period totals. Heat is annualised so that 330 and 365 day
 // periods, and the all-time period, compare like for like.
+// Systems with cooling up to this share of heat output stay in the group,
+// with defrost as negative heat less cooling (SystemStats::PEER_MAX_COOLING_SHARE)
+var PEER_MAX_COOLING_SHARE = 0.02;
+
 function peer_features(cop, dT, heat_kwh, defrost_kwh, days) {
     var f = { cop: cop, dT: dT, ln_heat: null, defrost: null, heat_mwh: null };
     if (heat_kwh > 0 && days > 0) {
