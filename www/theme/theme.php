@@ -4,6 +4,9 @@ defined('EMONCMS_EXEC') or die('Restricted access');
 
 global $path, $settings, $session;
 
+$month_day = (int) (new DateTime('now', new DateTimeZone('Europe/London')))->format('md');
+$festive_logo = $month_day >= 1220 || $month_day <= 110;
+
 $navigation = array(
     array("controller" => "", "href" => ".", "title" => "Home", "icon" => "fa-home"),
     // array("controller" => "stats", "href" => "stats", "title" => "30 Day Stats", "icon" => "fa-table"),
@@ -77,6 +80,20 @@ $navigation = array(
         height: 36px;
         width: 36px;
         margin-right: 10px;
+        position: relative;
+    }
+
+    .navbar-brand-logo img {
+        width: 100%;
+        height: 100%;
+    }
+
+    .navbar-brand-hat {
+        position: absolute;
+        width: 24px;
+        height: 19px;
+        top: -8px;
+        left: 9px;
     }
 
     .navbar-nav .nav-link {
@@ -128,7 +145,16 @@ $navigation = array(
         <nav class="navbar navbar-expand-lg navbar-dark bg-custom">
             <div class="container-fluid">
                 <a class="navbar-brand" href="<?php echo $path; ?>system/list">
-                    <img src="<?php echo $path; ?>theme/img/logo/apple-touch-icon.png" alt="HeatpumpMonitor Logo" class="navbar-brand-logo">
+                    <span class="navbar-brand-logo">
+                        <img src="<?php echo $path; ?>theme/img/logo/apple-touch-icon.png" alt="HeatpumpMonitor Logo">
+                        <?php if ($festive_logo) { ?>
+                        <svg class="navbar-brand-hat" viewBox="0 0 60 48" aria-hidden="true">
+                            <path fill="#d51f32" stroke="#a31525" stroke-width="2" d="M10 34C14 26 18 12 23 6C28 0 36 4 41 9C45 13 49 14 54 13L52 21C46 22 42 19 39 17C40 23 44 29 48 34Z"/>
+                            <circle cx="53" cy="18" r="6" fill="#fff" stroke="#ddd" stroke-width="2"/>
+                            <rect x="7" y="32" width="43" height="10" rx="5" fill="#fff" stroke="#ddd" stroke-width="2"/>
+                        </svg>
+                        <?php } ?>
+                    </span>
                     <span><b>HeatpumpMonitor</b>.org</span>
                 </a>
                 <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav" aria-controls="navbarNav" aria-expanded="false" aria-label="Toggle navigation">
