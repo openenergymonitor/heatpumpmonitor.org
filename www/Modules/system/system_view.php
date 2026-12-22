@@ -15,7 +15,7 @@ global $settings, $session, $path;
 <script src="<?php echo $path; ?>Modules/system/photo_lightbox.js?v=5"></script>
 <script src="<?php echo $path; ?>Modules/system/photo_upload.js?v=1"></script>
 <script src="<?php echo $path; ?>theme/vendor/chart.js-4.4.1/chart.umd.js" integrity="sha384-dug+JxfBvklEQdJ4AYuBBAIScUz0bVN73xpy273gcAwHjb3qI0fXmuYNaNfdyYJG"></script>
-<script src="<?php echo $path; ?>Modules/system/system_peer_chart.js?v=7"></script>
+<script src="<?php echo $path; ?>Modules/system/system_peer_chart.js?v=8"></script>
 
 <!-- Icons from Modules/dashboard/svg_icons.svg -->
 <svg aria-hidden="true" style="position:absolute; width:0; height:0; overflow:hidden" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
@@ -368,6 +368,9 @@ global $settings, $session, $path;
                     <template v-if="peer_explain_result">
                         <p class="mb-2">
                             Each step adds one thing to the fit, across the {{ peer_explain_result.n }} systems that have all of them.
+                            The first four are explanations: things about the system's conditions or the kind of heat pump it is.
+                            The last one isn't: a system's own steady running is measured with the same meters as its {{ cop_label }},
+                            so it shows where a difference is, not why.
                         </p>
                         <table class="table table-sm mb-3" style="text-align:center; font-size:14px">
                             <tr>
@@ -376,8 +379,8 @@ global $settings, $session, $path;
                                 <th>90% of systems within</th>
                                 <th>This system's gap</th>
                             </tr>
-                            <tr v-for="(st, i) in peer_explain_result.steps">
-                                <td style="text-align:left"><span v-if="i>0">+ </span>{{ st.label }}</td>
+                            <tr v-for="(st, i) in peer_explain_result.steps" :style="st.explains ? '' : 'color:#777; font-style:italic'">
+                                <td style="text-align:left"><span v-if="i>0">+ </span>{{ st.label }}<span v-if="!st.explains" style="font-size:12px"> (shows where, not why)</span></td>
                                 <td>{{ (100 * st.r2) | toFixed(0) }}%</td>
                                 <td>±{{ st.within90 | toFixed(2) }}</td>
                                 <td><span v-if="st.gap != null">{{ st.gap >= 0 ? '+' : '−' }}{{ Math.abs(st.gap) | toFixed(2) }}</span><span v-else>–</span></td>
@@ -387,14 +390,17 @@ global $settings, $session, $path;
                         <template v-if="peer_explain_result.self">
                             <div class="mb-2" style="font-weight:600">This system's {{ cop_label }}, step by step</div>
                             <div class="mb-3">
-                                <div v-for="b in peer_waterfall.bars" class="d-flex align-items-center" style="font-size:14px; min-height:28px">
-                                    <div style="width:40%; min-width:180px; padding-right:10px" :style="b.total ? 'font-weight:600' : ''">{{ b.label }}</div>
+                                <template v-for="b in peer_waterfall.bars">
+                                <div v-if="b.heading" style="font-size:12px; color:#666; text-transform:uppercase; letter-spacing:0.04em; margin-top:8px">{{ b.heading }}</div>
+                                <div class="d-flex align-items-center" style="font-size:14px; min-height:28px">
+                                    <div style="width:40%; min-width:180px; padding-right:10px" :style="b.total ? 'font-weight:600' : ''">{{ b.label }}<div v-if="b.sub" style="font-size:12px; color:#777; line-height:1.2">{{ b.sub }}</div></div>
                                     <div style="flex:1; position:relative; height:20px; border-left:1px solid #ddd">
                                         <div v-if="b.total" :style="{position:'absolute', left:'calc(' + b.to + '% - 6px)', top:'4px', width:'12px', height:'12px', borderRadius:'50%', background:b.color}"></div>
-                                        <div v-else :style="{position:'absolute', left:Math.min(b.from, b.to) + '%', width:Math.max(Math.abs(b.to - b.from), 0.4) + '%', top:'3px', height:'14px', background:b.color, borderRadius:'2px', backgroundImage:b.hatch ? 'repeating-linear-gradient(45deg, rgba(255,255,255,0.6) 0 3px, transparent 3px 6px)' : 'none'}"></div>
+                                        <div v-else :style="{position:'absolute', left:Math.min(b.from, b.to) + '%', width:Math.max(Math.abs(b.to - b.from), 0.4) + '%', top:'3px', height:'14px', background:b.color, borderRadius:'2px', backgroundImage:b.hatch ? 'repeating-linear-gradient(' + b.hatch + 'deg, rgba(255,255,255,0.65) 0 3px, transparent 3px 6px)' : 'none'}"></div>
                                     </div>
-                                    <div style="width:70px; text-align:right" :style="{color: b.total ? '#222' : b.color, fontWeight: b.total ? 600 : 400}">{{ b.text }}</div>
+                                    <div style="width:70px; text-align:right" :style="{color: b.total ? '#222' : (b.hatch ? '#555' : b.color), fontWeight: b.total ? 600 : 400}">{{ b.text }}</div>
                                 </div>
+                                </template>
                                 <div class="d-flex" style="font-size:11px; color:#888">
                                     <div style="width:40%; min-width:180px"></div>
                                     <div style="flex:1" class="d-flex justify-content-between"><span>{{ peer_waterfall.min | toFixed(1) }}</span><span>{{ peer_waterfall.max | toFixed(1) }}</span></div>
@@ -407,10 +413,11 @@ global $settings, $session, $path;
                         </template>
                         <p class="mb-2" v-else style="font-size:14px; color:#666">{{ peer_level_missing || 'This system is not one of the fitted systems.' }}</p>
                         <p class="mb-0" style="font-size:14px; color:#666">
-                            What's left includes how the system runs outside steady space heating (start-ups and short cycles, hot water, running below
-                            minimum speed, standby), the accuracy of the meters (about ±0.10 on {{ cop_label }}), and anything the fits miss.
-                            Steady running against the datasheet says where a difference shows up, not yet why: a heat meter whose flow reads a few percent
-                            low would look the same as a heat pump running below its datasheet.
+                            <b>Shows up in steady running:</b> this heat pump's steady space heating against the typical figure for its make, model and size.
+                            It could be the unit itself, how it's installed, or the meters and sensors: a heat meter whose flow reads a few percent low looks
+                            the same as a heat pump running below its datasheet.
+                            <b>Shows up in the rest of the running:</b> start-ups and short cycles, hot water, running below minimum speed, standby,
+                            the accuracy of the meters (about ±0.10 on {{ cop_label }}), and anything the fits miss.
                         </p>
                     </template>
                     <p v-else style="font-size:14px; color:#666">Not enough systems with all the figures for this period.</p>
@@ -1365,43 +1372,53 @@ global $settings, $session, $path;
                 if (!g || !this.peer_annual) return null;
                 return peer_explain(g.rows, this.system.id);
             },
-            // Waterfall bars on a common scale, as % of its width
+            // Waterfall bars on a common scale, as % of its width: what's explained
+            // (solid), then the two parts not explained (hatched grey)
+            peer_explain_model_name() {
+                let sys = this.system;
+                return (+sys.hp_output) + ' kW ' + [sys.hp_manufacturer, sys.hp_model].filter(x => x).join(' ');
+            },
             peer_waterfall() {
                 let r = this.peer_explain_result;
                 if (!r || !r.self) return null;
-                let s = r.self, steps = [], v = s.expected;
+                let s = r.self, bars = [], v = s.expected;
                 let pos = '#2a9d5c', neg = '#d9822b';
                 let fmt = x => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(2);
-                steps.push({ label: 'Expected from flow − outside temperature', total: true, value: v, color: '#1f77b4', text: v.toFixed(2) });
-                s.parts.forEach(p => {
-                    steps.push({ label: p.label, from: v, value: v + p.value, color: p.value >= 0 ? pos : neg, text: fmt(p.value) });
-                    v += p.value;
-                });
-                steps.push({ label: 'Not explained', from: v, value: v + s.unexplained, color: '#888', hatch: true, text: fmt(s.unexplained) });
-                steps.push({ label: 'Measured ' + this.cop_label, total: true, value: s.cop, color: '#e41a1c', text: s.cop.toFixed(2) });
+                let add = (b, value) => { b.from = v; b.value = v + value; b.text = Math.abs(value) < 0.005 ? '0.00' : fmt(value); if (!b.color) b.color = Math.abs(value) < 0.005 ? '#999' : (value >= 0 ? pos : neg); bars.push(b); v += value; };
+                let others = s.model_others;
+                bars.push({ label: 'Expected from flow − outside temperature', total: true, value: v, color: '#1f77b4', text: v.toFixed(2) });
+                add({ label: 'Annual heat demand', heading: 'Explained' }, s.heat);
+                add({ label: 'Defrost' }, s.defrost);
+                add({ label: 'Typical of a ' + this.peer_explain_model_name,
+                      sub: others ? 'steady running of the other ' + others + ', ' + s.model_level.toFixed(3) + ' of the datasheet' + (others < 5 ? ' (few systems, so kept close to the fleet)' : '')
+                                  : 'no other systems of this make, model and size' }, s.model);
+                add({ label: 'Shows up in steady running', heading: 'Not explained', color: '#8a8a8a', hatch: 45,
+                      sub: 'this system ' + s.level.toFixed(3) + ' of the datasheet, against ' + s.model_level.toFixed(3) + ' typical' }, s.steady);
+                add({ label: 'Shows up in the rest of the running', color: '#b0b0b0', hatch: -45,
+                      sub: 'cycling, hot water, low load, standby, metering' }, s.rest);
+                bars.push({ label: 'Measured ' + this.cop_label, total: true, value: s.cop, color: '#e41a1c', text: s.cop.toFixed(2) });
                 let vals = [];
-                steps.forEach(b => { vals.push(b.value); if (b.from != null) vals.push(b.from); });
+                bars.forEach(b => { vals.push(b.value); if (b.from != null) vals.push(b.from); });
                 let min = Math.floor((Math.min.apply(null, vals) - 0.1) * 10) / 10, max = Math.ceil((Math.max.apply(null, vals) + 0.1) * 10) / 10;
                 let p = x => 100 * (x - min) / (max - min);
-                steps.forEach(b => { b.to = p(b.value); if (b.from != null) b.from = p(b.from); });
-                return { bars: steps, min: min, max: max };
+                bars.forEach(b => { b.to = p(b.value); if (b.from != null) b.from = p(b.from); });
+                return { bars: bars, min: min, max: max };
             },
             peer_explain_summary() {
                 let r = this.peer_explain_result;
                 if (!r || !r.self) return '';
-                let s = r.self, first = r.steps[0], last = r.steps[r.steps.length - 1];
-                let f2 = x => Math.abs(x).toFixed(2);
-                let dir = s.gap >= 0 ? 'above' : 'below';
-                let conditions = s.parts.filter(p => p.key != 'level').reduce((a, p) => a + p.value, 0);
-                let level = s.parts.find(p => p.key == 'level');
-                let txt = 'Across these ' + r.n + ' systems, flow − outside temperature explains <b>' + Math.round(100 * first.r2) + '%</b> of the spread in ' + this.cop_label +
-                    ', and all four together <b>' + Math.round(100 * last.r2) + '%</b>. ';
-                txt += 'This system is <b>' + f2(s.gap) + ' ' + dir + '</b> the flow − outside line. ';
-                txt += 'Annual heat and defrost account for ' + (conditions >= 0 ? '+' : '−') + f2(conditions) + ', and steady running against the datasheet for ' +
-                    (level.value >= 0 ? '+' : '−') + f2(level.value) + ', leaving <b>' + (s.unexplained >= 0 ? '+' : '−') + f2(s.unexplained) + ' not explained</b>';
-                if (s.explained_share != null && s.explained_share > 0 && s.explained_share <= 1) txt += ' (we can explain about ' + Math.round(100 * s.explained_share) + '% of its gap)';
-                txt += '. ';
-                if (s.unexplained_rank != null) txt += 'That unexplained part is larger than for ' + Math.round(s.unexplained_rank) + '% of the other systems.';
+                let s = r.self;
+                let step = key => r.steps.find(x => x.key == key);
+                let pct = x => Math.round(100 * x) + '%';
+                let sg = x => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(2);
+                let explained = s.heat + s.defrost + s.model;
+                let txt = 'Across these ' + r.n + ' systems, flow − outside temperature explains <b>' + pct(step('dT').r2) + '</b> of the spread in ' + this.cop_label +
+                    ', and with annual heat, defrost and make, model and size <b>' + pct(step('model_level').r2) + '</b>. ' +
+                    'Each system\'s own steady running takes the fit to ' + pct(step('level').r2) + ', so much of the rest shows up in steady running, though that doesn\'t say why. ';
+                txt += 'This system is <b>' + sg(s.gap) + '</b> from the flow − outside line. We can explain <b>' + sg(explained) + '</b> of that';
+                if (s.explained_share != null && s.explained_share > 0 && s.explained_share <= 1) txt += ' (about ' + pct(s.explained_share) + ')';
+                txt += ', leaving <b>' + sg(s.unexplained) + '</b> not explained: ' + sg(s.steady) + ' shows up in its steady running and ' + sg(s.rest) + ' in the rest of its running. ';
+                if (s.unexplained_rank != null) txt += 'The part not explained is larger than for ' + Math.round(s.unexplained_rank) + '% of the other systems.';
                 return txt;
             },
             // Show SPF rather than COP when viewing a period long enough to span a full season

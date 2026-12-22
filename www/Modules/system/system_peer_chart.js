@@ -410,12 +410,26 @@ function draw_peer_chart(canvas, result, opts) {
 // with every term), so the R² values and this system's gaps compare directly.
 // A step's share of this system's gap is how much the gap shrinks when its
 // term is added, so the shares and what's left add up to the first gap.
+//
+// The level is measured with the same meters as the SPF, so it doesn't
+// explain a gap so much as show where it is. The steps separate the two:
+//   explained: flow − outside, annual heat, defrost, and the typical level of
+//     the other systems of the same make, model and size (model_level);
+//   not explained, but shows up in steady running: this system's own level
+//     beyond its model's typical level;
+//   not explained, shows up in the rest of the running: what's left.
+// model_level is the mean level of the other systems in the group, shrunk
+// towards the fleet median as if PEER_MODEL_SHRINK more systems sat at the
+// median, so a group of one or two says little.
+
+var PEER_MODEL_SHRINK = 3;
 
 var PEER_EXPLAIN_STEPS = [
-    { key: 'dT', label: 'Flow − outside temperature', terms: ['dT'] },
-    { key: 'ln_heat', label: 'Annual heat demand', terms: ['dT', 'ln_heat'] },
-    { key: 'defrost', label: 'Defrost', terms: ['dT', 'ln_heat', 'defrost'] },
-    { key: 'level', label: 'Steady running against the datasheet', terms: ['dT', 'ln_heat', 'defrost', 'level'] }
+    { key: 'dT', label: 'Flow − outside temperature', terms: ['dT'], explains: true },
+    { key: 'ln_heat', label: 'Annual heat demand', terms: ['dT', 'ln_heat'], explains: true },
+    { key: 'defrost', label: 'Defrost', terms: ['dT', 'ln_heat', 'defrost'], explains: true },
+    { key: 'model_level', label: 'Make, model and size', terms: ['dT', 'ln_heat', 'defrost', 'model_level'], explains: true },
+    { key: 'level', label: 'This system\'s own steady running', terms: ['dT', 'ln_heat', 'defrost', 'model_level', 'level'], explains: false }
 ];
 
 function peer_complete(rows, terms) {
@@ -424,8 +438,29 @@ function peer_complete(rows, terms) {
     }).map(function (f) { return Object.assign({}, f); });
 }
 
+// Typical level of the other systems of the same make, model and size
+function peer_add_model_level(rows) {
+    var median = peer_median(rows.map(function (f) { return f.level; }));
+    var groups = {};
+    rows.forEach(function (f) {
+        var k = peer_group_key(f, true);
+        if (!groups[k]) groups[k] = { sum: 0, n: 0 };
+        groups[k].sum += f.level - median;
+        groups[k].n++;
+    });
+    rows.forEach(function (f) {
+        var g = groups[peer_group_key(f, true)];
+        var n = g.n - 1, sum = g.sum - (f.level - median);
+        f.model_others = n;
+        f.model_level = median + sum / (n + PEER_MODEL_SHRINK);
+    });
+    return median;
+}
+
 function peer_explain(peer_rows, self_id) {
-    var rows = peer_complete(peer_rows, PEER_EXPLAIN_STEPS[PEER_EXPLAIN_STEPS.length - 1].terms);
+    var rows = peer_complete(peer_rows, ['dT', 'ln_heat', 'defrost', 'level']);
+    if (rows.length < 20) return null;
+    var level_median = peer_add_model_level(rows);
     var self = null;
     rows.forEach(function (f) { if (f.id == self_id) self = f; });
     var steps = [];
@@ -433,25 +468,29 @@ function peer_explain(peer_rows, self_id) {
         var st = PEER_EXPLAIN_STEPS[i];
         var fit = peer_fit(rows, st.terms);
         if (!fit) return null;
-        steps.push({ key: st.key, label: st.label, r2: fit.r2, within90: fit.within90, gap: self ? self.residual : null });
+        steps.push({ key: st.key, label: st.label, explains: st.explains, r2: fit.r2, within90: fit.within90, gap: self ? self.residual : null });
         rows.forEach(function (f) { f['residual_' + st.key] = f.residual; });
     }
-    var result = { n: rows.length, steps: steps, rows: rows, self: null };
+    var result = { n: rows.length, steps: steps, rows: rows, level_median: level_median, self: null };
     if (self) {
-        var last = steps[steps.length - 1].gap;
-        var parts = [];
-        for (var k = 1; k < steps.length; k++) parts.push({ key: steps[k].key, label: steps[k].label, value: steps[k - 1].gap - steps[k].gap });
-        var smaller = rows.filter(function (f) { return f.id != self_id && Math.abs(f.residual_level) < Math.abs(last); }).length;
+        var gap = function (key) { for (var k = 0; k < steps.length; k++) if (steps[k].key == key) return steps[k].gap; };
+        var unexplained = gap('model_level');
+        var others_smaller = rows.filter(function (f) { return f.id != self_id && Math.abs(f.residual_model_level) < Math.abs(unexplained); }).length;
         result.self = {
             cop: self.cop,
-            expected: self.cop - steps[0].gap,
-            gap: steps[0].gap,
-            parts: parts,
-            unexplained: last,
-            // Share of the first gap accounted for by the extra terms
-            explained_share: Math.abs(steps[0].gap) > 0.02 ? 1 - last / steps[0].gap : null,
-            unexplained_rank: rows.length > 1 ? 100 * smaller / (rows.length - 1) : null,
-            level: self.level
+            expected: self.cop - gap('dT'),
+            gap: gap('dT'),
+            heat: gap('dT') - gap('ln_heat'),
+            defrost: gap('ln_heat') - gap('defrost'),
+            model: gap('defrost') - gap('model_level'),
+            steady: gap('model_level') - gap('level'),
+            rest: gap('level'),
+            unexplained: unexplained,
+            explained_share: Math.abs(gap('dT')) > 0.02 ? 1 - unexplained / gap('dT') : null,
+            unexplained_rank: rows.length > 1 ? 100 * others_smaller / (rows.length - 1) : null,
+            level: self.level,
+            model_level: self.model_level,
+            model_others: self.model_others
         };
     }
     return result;
