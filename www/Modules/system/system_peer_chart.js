@@ -467,26 +467,31 @@ function peer_add_model_level(rows) {
     return median;
 }
 
-function peer_explain(peer_rows, self_id) {
+// self_row: this system's row when it isn't in peer_rows (outside the group,
+// not MID metered say), placed against the group's fits for reference
+function peer_explain(peer_rows, self_id, self_row) {
     var rows = peer_complete(peer_rows, ['dT', 'standby', 'ln_heat', 'defrost', 'level']);
     if (rows.length < 20) return null;
     var level_median = peer_add_model_level(rows);
     var self = null;
     rows.forEach(function (f) { if (f.id == self_id) self = f; });
 
-    // A system with no steady running level of its own (its flow temperature
-    // seldom settles for long enough) isn't in the fits, but the first four
-    // steps don't need its level: its gaps come from the same fits, with its
-    // model's typical level from the systems that have one
+    // A system that isn't in the fits, because it has no steady running level
+    // of its own (its flow temperature seldom settles for long enough) or
+    // isn't in the group at all, gets its gaps from the same fits, with its
+    // model's typical level from the fitted systems. The first five steps
+    // don't need its own level; the last uses it if it has one.
     var outside = null;
     if (!self) {
-        var own = peer_complete(peer_rows.filter(function (f) { return f.id == self_id; }), ['dT', 'standby', 'ln_heat', 'defrost'])[0];
+        var candidates = peer_rows.filter(function (f) { return f.id == self_id; });
+        if (!candidates.length && self_row) candidates = [self_row];
+        var own = peer_complete(candidates, ['dT', 'standby', 'ln_heat', 'defrost'])[0];
         if (own) {
             var k = peer_group_key(own, true), sum = 0, n = 0;
             rows.forEach(function (f) { if (peer_group_key(f, true) == k) { sum += f.level - level_median; n++; } });
             own.model_others = n;
             own.model_level = level_median + sum / (n + PEER_MODEL_SHRINK);
-            own.level = null;
+            if (!(own.level != null && isFinite(own.level))) own.level = null;
             outside = own;
         }
     }
@@ -497,7 +502,7 @@ function peer_explain(peer_rows, self_id) {
         var fit = peer_fit(rows, st.terms);
         if (!fit) return null;
         var gap = self ? self.residual : null;
-        if (outside && st.terms.indexOf('level') < 0) gap = outside.cop - peer_dot(fit.coef, peer_row_vector(outside, st.terms));
+        if (outside && (st.terms.indexOf('level') < 0 || outside.level != null)) gap = outside.cop - peer_dot(fit.coef, peer_row_vector(outside, st.terms));
         steps.push({ key: st.key, label: st.label, explains: st.explains, r2: fit.r2, within90: fit.within90, gap: gap });
         rows.forEach(function (f) { f['residual_' + st.key] = f.residual; });
     }
@@ -518,9 +523,10 @@ function peer_explain(peer_rows, self_id) {
             defrost: g('ln_heat') - g('defrost'),
             model: g('defrost') - g('model_level'),
             // Without a level of its own the part not explained can't be split
-            has_level: !!self,
-            steady: self ? g('model_level') - g('level') : null,
-            rest: self ? g('level') : null,
+            has_level: me.level != null,
+            in_fit: !!self,
+            steady: me.level != null ? g('model_level') - g('level') : null,
+            rest: me.level != null ? g('level') : null,
             unexplained: unexplained,
             explained_share: Math.abs(g('dT')) > 0.02 ? 1 - unexplained / g('dT') : null,
             unexplained_rank: others > 0 ? 100 * others_smaller / others : null,
@@ -542,7 +548,7 @@ function peer_group_key(f, with_size) {
 // Level chart: SPF adjusted to the group's typical flow − outside, annual heat
 // and defrost, against the steady running level. The vertical gap to the line
 // is this system's gap from the full model (what's left unexplained).
-function peer_level_analyse(peer_rows, self_id) {
+function peer_level_analyse(peer_rows, self_id, self_row) {
     var terms = ['level', 'dT', 'ln_heat', 'defrost'];
     var rows = peer_complete(peer_rows, terms);
     var fit = peer_fit(rows, terms);
@@ -561,6 +567,17 @@ function peer_level_analyse(peer_rows, self_id) {
     };
     var self = null;
     rows.forEach(function (f) { if (f.id == self_id) self = f; });
+    // Outside the group: placed against the fit, not part of it
+    if (!self && self_row) {
+        var own = peer_complete([self_row], terms)[0];
+        if (own) {
+            own.residual = own.cop - peer_dot(fit.coef, peer_row_vector(own, terms));
+            own.adjusted = own.cop;
+            terms.forEach(function (t, i) { if (t != 'level') own.adjusted -= fit.coef[i + 1] * (own[t] - medians[t]); });
+            own.outside = true;
+            self = own;
+        }
+    }
     return { fit: fit, rows: rows, medians: medians, line_x: line_x, self: self };
 }
 
@@ -595,6 +612,7 @@ function draw_peer_level_chart(canvas, result, opts) {
     });
 
     var xs = result.rows.map(function (f) { return f.level; });
+    if (self) xs.push(self.level);
     var min_x = Math.floor(Math.min.apply(null, xs) * 20) / 20, max_x = Math.ceil(Math.max.apply(null, xs) * 20) / 20;
     var line = [], upper = [], lower = [];
     for (var i = 0; i <= 40; i++) {

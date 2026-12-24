@@ -15,7 +15,7 @@ global $settings, $session, $path;
 <script src="<?php echo $path; ?>Modules/system/photo_lightbox.js?v=5"></script>
 <script src="<?php echo $path; ?>Modules/system/photo_upload.js?v=1"></script>
 <script src="<?php echo $path; ?>theme/vendor/chart.js-4.4.1/chart.umd.js" integrity="sha384-dug+JxfBvklEQdJ4AYuBBAIScUz0bVN73xpy273gcAwHjb3qI0fXmuYNaNfdyYJG"></script>
-<script src="<?php echo $path; ?>Modules/system/system_peer_chart.js?v=8"></script>
+<script src="<?php echo $path; ?>Modules/system/system_peer_chart.js?v=9"></script>
 
 <!-- Icons from Modules/dashboard/svg_icons.svg -->
 <svg aria-hidden="true" style="position:absolute; width:0; height:0; overflow:hidden" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
@@ -358,6 +358,9 @@ global $settings, $session, $path;
                             <span v-else>using {{ Math.abs(Math.round(100 * (1 / peer_level_result.self.level - 1))) }}% {{ peer_level_result.self.level >= 1 ? 'less' : 'more' }} electricity.</span>
                         </p>
                         <p class="mb-0" style="font-size:14px; color:#666" v-else>{{ peer_level_missing }}</p>
+                        <p class="mt-2 mb-0" style="font-size:14px; color:#666" v-if="peer_self_outside">
+                            This system isn't one of the fitted systems ({{ peer_self_excluded.join('; ') }}), so it's shown against them for reference only.
+                        </p>
                     </template>
                     <p v-else style="font-size:14px; color:#666">Not enough systems with steady running episodes for this period.</p>
 
@@ -415,7 +418,12 @@ global $settings, $session, $path;
                             </p>
                         </template>
                         <p class="mb-2" v-else style="font-size:14px; color:#666">{{ peer_level_missing || 'This system is not one of the fitted systems.' }}</p>
-                        <p class="mb-2" v-if="peer_explain_result.self && !peer_explain_result.self.has_level" style="font-size:14px; color:#666">
+                        <p class="mb-2" v-if="peer_explain_result.self && peer_self_outside" style="font-size:14px; color:#666">
+                            This system isn't one of the fitted systems ({{ peer_self_excluded.join('; ') }}):
+                            its gaps are worked out from their fits, for reference only<span v-if="!peer_explain_result.self.has_level">,
+                            and with no steady running figure of its own (see part 2) the part not explained can't be split between steady running and the rest</span>.
+                        </p>
+                        <p class="mb-2" v-else-if="peer_explain_result.self && !peer_explain_result.self.has_level" style="font-size:14px; color:#666">
                             This system has no steady running figure of its own (see part 2), so it isn't one of the fitted systems:
                             its gaps are worked out from their fits, and the part not explained can't be split between steady running and the rest.
                         </p>
@@ -1327,17 +1335,27 @@ global $settings, $session, $path;
             peer_self_row() {
                 let g = this.peer_group;
                 if (!g) return null;
-                return g.rows.find(r => r.id == this.system.id) || null;
+                return g.rows.find(r => r.id == this.system.id) || g.self_row || null;
+            },
+            // Outside the group (not MID metered, say), but placed against it from its own row
+            peer_self_outside() {
+                let g = this.peer_group;
+                return !!(g && g.self_row && this.peer_self_excluded.length);
             },
             peer_level_result() {
                 let g = this.peer_group;
                 if (!g || !this.peer_annual) return null;
-                return peer_level_analyse(g.rows, this.system.id);
+                return peer_level_analyse(g.rows, this.system.id, g.self_row);
             },
             peer_level_missing() {
                 if (!this.peer_self_row) return 'Not in the fitted group' + (this.peer_self_excluded.length ? ' (' + this.peer_self_excluded.join('; ') + ')' : '') + '.';
                 let r = this.peer_self_row;
                 if (r.level == null) {
+                    let sys = this.system;
+                    // steady_episodes_fleet.php only scans public systems
+                    if (!r.level_hours && (!sys.share || !sys.published)) {
+                        return 'No steady running figure: steady running episodes are only worked out for public systems.';
+                    }
                     let h = r.level_hours || 0;
                     let found = h < 0.05 ? 'none' : (h < 1 ? 'under an hour' : (h < 1.5 ? 'about an hour' : 'about ' + Math.round(h) + ' hours'));
                     return 'No steady running figure: this needs 20 hours of steady space heating within the datasheet\'s range, ' +
@@ -1365,7 +1383,7 @@ global $settings, $session, $path;
                 return defs.map(d => {
                     let stats = peer_level_group_stats(res.rows, self, d.filter);
                     let n = stats ? stats.n : 0;
-                    let others = n - (self && d.filter(self) ? 1 : 0);
+                    let others = n - (self && !self.outside && d.filter(self) ? 1 : 0);
                     return Object.assign(d, { n: n, stats: stats, enabled: d.key == 'all' || others >= 3 });
                 });
             },
@@ -1385,7 +1403,7 @@ global $settings, $session, $path;
             peer_explain_result() {
                 let g = this.peer_group;
                 if (!g || !this.peer_annual) return null;
-                return peer_explain(g.rows, this.system.id);
+                return peer_explain(g.rows, this.system.id, g.self_row);
             },
             // Waterfall bars on a common scale, as % of its width: what's explained
             // (solid), then the two parts not explained (hatched grey)
@@ -1573,24 +1591,30 @@ global $settings, $session, $path;
                 if (this.peer_data[period]) { this.draw_peers(); return; }
                 this.peers_loading = true;
                 this.peer_error = '';
-                axios.get(path + 'system/peers.json', { params: { period: period } })
-                    .then((response) => {
+                let to_features = r => {
+                    let f = peer_features(r[1], r[2], r[3], r[4], r[5]);
+                    f.id = r[0];
+                    f.name = r[6];
+                    f.prc_carnot = r[7];
+                    f.level = r[8] != null ? r[8] : null;
+                    f.level_hours = r[9];
+                    f.make = r[10];
+                    f.model = r[11];
+                    f.kw = r[12];
+                    f.standby = r[13] != null ? r[13] : null;
+                    return Object.freeze(f);
+                };
+                // This system's own row too, for when it isn't in the group (not MID metered, say)
+                let self_req = axios.get(path + 'system/peer_self.json', { params: { id: this.system.id, period: period } })
+                    .then(response => response.data && response.data.system ? to_features(response.data.system) : null)
+                    .catch(() => null);
+                Promise.all([axios.get(path + 'system/peers.json', { params: { period: period } }), self_req])
+                    .then(([response, self_row]) => {
                         let d = response.data;
                         if (!d || !d.systems) throw new Error(d && d.message ? d.message : 'No data');
-                        let rows = d.systems.map(r => {
-                            let f = peer_features(r[1], r[2], r[3], r[4], r[5]);
-                            f.id = r[0];
-                            f.name = r[6];
-                            f.prc_carnot = r[7];
-                            f.level = r[8] != null ? r[8] : null;
-                            f.level_hours = r[9];
-                            f.make = r[10];
-                            f.model = r[11];
-                            f.kw = r[12];
-                            f.standby = r[13] != null ? r[13] : null;
-                            return Object.freeze(f);
-                        });
-                        this.$set(this.peer_data, period, Object.freeze({ min_days: d.min_days, rows: rows }));
+                        let rows = d.systems.map(to_features);
+                        if (rows.some(f => f.id == this.system.id)) self_row = null;
+                        this.$set(this.peer_data, period, Object.freeze({ min_days: d.min_days, rows: rows, self_row: self_row }));
                         this.peers_loading = false;
                         this.draw_peers();
                     })

@@ -251,6 +251,21 @@ function system_controller() {
         return $result;
     }
 
+    // This system's row in the same form, for a system outside the group (not
+    // MID metered, private or unpublished, say), to place it against the group
+    // for reference. Same access as the system page: public, owner or admin.
+    if ($route->action=="peer_self") {
+        $route->format = "json";
+        $system_id = (int) get("id", true);
+        if (!$system->has_read_access($session['userid'], $system_id)) {
+            return array("success"=>false, "message"=>"Invalid access");
+        }
+        $period = isset($_GET['period']) && is_string($_GET['period']) ? $_GET['period'] : "last365";
+        $result = $system_stats->peer_self($system_id, $period);
+        if ($result === false) return array("success"=>false, "message"=>"Invalid period");
+        return array("success"=>true, "system"=>$result);
+    }
+
     if ($route->action=="estimates") {
         $route->format = "json";
         $system_id = (int) get("id", true);

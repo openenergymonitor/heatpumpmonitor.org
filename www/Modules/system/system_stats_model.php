@@ -885,6 +885,88 @@ class SystemStats
         return round(100 * max($elec - $running, 0) / $elec, 2);
     }
 
+    const PEER_META_FIELDS = array('location', 'hp_manufacturer', 'hp_model', 'hp_output');
+    const PEER_STATS_FIELDS = array(
+        'combined_cop', 'combined_data_length', 'combined_heat_kwh', 'combined_elec_kwh', 'running_elec_kwh',
+        'combined_cooling_kwh', 'immersion_kwh', 'cooling_heat_kwh', 'weighted_flowT_minus_outsideT',
+        'weighted_prc_carnot'
+    );
+
+    private static function peer_has_figures($s)
+    {
+        if (!($s->combined_cop > 0) || !($s->combined_heat_kwh > 0)) return false;
+        return $s->weighted_flowT_minus_outsideT !== null && $s->weighted_flowT_minus_outsideT > 0;
+    }
+
+    // One row per system: [id, cop, flowT - outsideT, heat kWh, defrost kWh (negative heat
+    // less cooling), days, label, % Carnot,
+    // steady level, steady hours, make, model, kW, standby as % of electricity]
+    private function peer_rows($systems, $period)
+    {
+        // Steady running level, annual periods only
+        $levels = array();
+        if ($period == 'last365' || $period == 'all') {
+            require_once "Modules/system/steady_level.php";
+            $qnom = array();
+            foreach ($systems as $s) {
+                if ((float) $s->hp_output > 0) $qnom[(int) $s->id] = (float) $s->hp_output;
+            }
+            $levels = SteadyLevel::levels($this->mysqli, $qnom, $period == 'last365' ? time() - 365 * 86400 : null);
+        }
+
+        $rows = array();
+        foreach ($systems as $s) {
+            $days = $s->combined_data_length / 86400;
+            $level = isset($levels[(int) $s->id]) ? $levels[(int) $s->id] : null;
+            $rows[] = array(
+                (int) $s->id,
+                round((float) $s->combined_cop, 4),
+                round((float) $s->weighted_flowT_minus_outsideT, 2),
+                round((float) $s->combined_heat_kwh, 1),
+                round(max((float) $s->combined_cooling_kwh - max((float) $s->cooling_heat_kwh, 0), 0), 1),
+                round($days, 1),
+                $s->hp_output . " kW " . $s->hp_model . ", " . $s->location,
+                $s->weighted_prc_carnot > 0 ? round((float) $s->weighted_prc_carnot, 1) : null,
+                $level && $level[0] !== null ? round($level[0], 4) : null,
+                $level ? round($level[1], 1) : 0,
+                (string) $s->hp_manufacturer,
+                (string) $s->hp_model,
+                (float) $s->hp_output,
+                self::standby_share($s)
+            );
+        }
+        return $rows;
+    }
+
+    // The same row for one system whatever the group's filters (not MID
+    // metered, private or unpublished, say), so the system page can place it
+    // against the group for reference. Reads the system directly, not through
+    // combined_meta_stats_query, which only returns public systems: the caller
+    // must check read access first. Null if it lacks the figures.
+    public function peer_self($system_id, $period)
+    {
+        if (!isset(self::PEER_MIN_DAYS[$period])) return false;
+        $system_id = (int) $system_id;
+        $stats_table = "system_stats_{$period}_v2";
+        if (!isset($this->schema[$stats_table])) return false;
+
+        $meta_fields = implode(', ', array_merge(array('id'), self::PEER_META_FIELDS));
+        $result = $this->mysqli->query("SELECT $meta_fields FROM system_meta WHERE id = $system_id");
+        if (!$result || !($meta = $result->fetch_assoc())) return null;
+        $stats_fields = implode(', ', self::PEER_STATS_FIELDS);
+        $result = $this->mysqli->query("SELECT $stats_fields FROM $stats_table WHERE id = $system_id");
+        if (!$result || !($stats = $result->fetch_assoc())) return null;
+
+        $s = (object) array_merge($meta, $stats);
+        // As combined_meta_stats_query does
+        if (isset($s->immersion_kwh) && $s->immersion_kwh > 0) {
+            $s->combined_cop = ($s->combined_heat_kwh + $s->immersion_kwh) / ($s->combined_elec_kwh + $s->immersion_kwh);
+        }
+        if (!self::peer_has_figures($s)) return null;
+        $rows = $this->peer_rows(array($s), $period);
+        return $rows[0];
+    }
+
     public function peer_group($period)
     {
         if (!isset(self::PEER_MIN_DAYS[$period])) return false;
@@ -906,59 +988,20 @@ class SystemStats
                 'hp_type' => 'Air Source',
                 'data_flag' => 0
             ),
-            'meta_fields' => array('location', 'hp_manufacturer', 'hp_model', 'hp_output'),
-            'stats_fields' => array(
-                'combined_cop', 'combined_data_length', 'combined_heat_kwh', 'combined_elec_kwh', 'running_elec_kwh',
-                'combined_cooling_kwh', 'immersion_kwh', 'cooling_heat_kwh', 'weighted_flowT_minus_outsideT',
-                'weighted_prc_carnot'
-            ),
+            'meta_fields' => self::PEER_META_FIELDS,
+            'stats_fields' => self::PEER_STATS_FIELDS,
             'stats_table' => "system_stats_{$period}_v2"
         ));
 
         $kept = array();
         foreach ($systems as $s) {
-            if (!($s->combined_cop > 0) || !($s->combined_heat_kwh > 0)) continue;
-            if ($s->weighted_flowT_minus_outsideT === null || !($s->weighted_flowT_minus_outsideT > 0)) continue;
+            if (!self::peer_has_figures($s)) continue;
             if ($s->cooling_heat_kwh > self::PEER_MAX_COOLING_SHARE * $s->combined_heat_kwh) continue;
             if ($s->combined_data_length / 86400 < $min_days) continue;
             $kept[] = $s;
         }
 
-        // Steady running level, annual periods only
-        $levels = array();
-        if ($period == 'last365' || $period == 'all') {
-            require_once "Modules/system/steady_level.php";
-            $qnom = array();
-            foreach ($kept as $s) {
-                if ((float) $s->hp_output > 0) $qnom[(int) $s->id] = (float) $s->hp_output;
-            }
-            $levels = SteadyLevel::levels($this->mysqli, $qnom, $period == 'last365' ? time() - 365 * 86400 : null);
-        }
-
-        // One row per system: [id, cop, flowT - outsideT, heat kWh, defrost kWh (negative heat
-        // less cooling), days, label, % Carnot,
-        // steady level, steady hours, make, model, kW, standby as % of electricity]
-        $rows = array();
-        foreach ($kept as $s) {
-            $days = $s->combined_data_length / 86400;
-            $level = isset($levels[(int) $s->id]) ? $levels[(int) $s->id] : null;
-            $rows[] = array(
-                (int) $s->id,
-                round((float) $s->combined_cop, 4),
-                round((float) $s->weighted_flowT_minus_outsideT, 2),
-                round((float) $s->combined_heat_kwh, 1),
-                round(max((float) $s->combined_cooling_kwh - max((float) $s->cooling_heat_kwh, 0), 0), 1),
-                round($days, 1),
-                $s->hp_output . " kW " . $s->hp_model . ", " . $s->location,
-                $s->weighted_prc_carnot > 0 ? round((float) $s->weighted_prc_carnot, 1) : null,
-                $level && $level[0] !== null ? round($level[0], 4) : null,
-                $level ? round($level[1], 1) : 0,
-                (string) $s->hp_manufacturer,
-                (string) $s->hp_model,
-                (float) $s->hp_output,
-                self::standby_share($s)
-            );
-        }
+        $rows = $this->peer_rows($kept, $period);
 
         $result = array('period' => $period, 'min_days' => $min_days, 'updated' => time(), 'systems' => $rows);
 

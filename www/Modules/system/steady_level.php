@@ -55,6 +55,8 @@ class SteadyLevel
                 WHERE heat > 0 AND elec > 0 AND duration > 0 AND outsideT IS NOT NULL
                 AND flowT >= 25 AND flowT <= 45 AND flowT - outsideT >= 15";
         if ($start !== null) $sql .= " AND start_time >= " . (int) $start;
+        // A few systems (the system page asking for its own): don't scan everyone's episodes
+        if (count($qnom_by_id) <= 20) $sql .= " AND system_id IN (" . implode(',', array_map('intval', array_keys($qnom_by_id))) . ")";
         $result = $mysqli->query($sql, MYSQLI_USE_RESULT);
         if (!$result) return array();
 
